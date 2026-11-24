@@ -116,7 +116,7 @@ Also removes every DOM listener registered through
 [`register_listener`](#register_listener): a listener usually drives a view, so
 leaving it attached after the view is gone means dead handlers firing against
 detached elements — and, after a reconnect, duplicated listeners on the same
-target. Styles are deliberately left alone; [`clearStyles`](#clearStyles) owns
+target. Styles are deliberately left alone; [`clearStyles`](#clearstyles) owns
 those.
 
 ### `get_el`
