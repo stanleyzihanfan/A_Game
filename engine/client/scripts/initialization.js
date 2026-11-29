@@ -2,6 +2,10 @@
 // Raw message handler before the client is initialized.
 let WSConnectStartTime = -1;
 
+// Set while the client is deliberately tearing a session down (return to menu),
+// so the socket's close handler does not report it as a lost connection.
+let leavingGame = false;
+
 
 function initClient() {
     // -- Console overrides (timestamp + forward to server) --------------------
@@ -87,6 +91,7 @@ function onModsReady() {
 
 function onSocketOpen() {
     WSConnectStartTime = performance.now();
+    leavingGame = false;
     socket.send(encode({"op":"init","playerName":playerName,"psw":playerPassword}));
 }
 
@@ -96,18 +101,46 @@ function onSocketOpen() {
 // tear down UI, stop timers, or clean up state. Note that if the socket never
 // fully opened (e.g. rejected before mods were streamed), wsRegistry may not
 // have any handlers registered yet — dispatch() is a no-op then.
+//
+// After notifying mods, the player is put back on a screen rather than left
+// staring at a frozen world: the connect screen (for multiplayer) with a notice
+// explaining why, or the main menu. This is the "remote server died" path.
 function onSocketClose(e) {
-    console.log(`[core] Socket closed (code ${e && e.code !== undefined ? e.code : "unknown"}, reason: ${e && e.reason ? e.reason : ""})`);
+    const code = e && e.code !== undefined ? e.code : null;
+    const reason = e && e.reason ? e.reason : "";
+    const wasClean = e ? !!e.wasClean : false;
+    console.log(`[core] Socket closed (code ${code !== null ? code : "unknown"}, reason: ${reason})`);
     gameState.set(["core:initialized"], false, true);
-    gameState.set(["core:disconnect"], {
-        code: e && e.code !== undefined ? e.code : null,
-        reason: e && e.reason ? e.reason : "",
-        wasClean: e ? !!e.wasClean : false,
-    });
+    gameState.set(["core:disconnect"], { code, reason, wasClean });
     // Notify mods that the client is disconnecting. wsRegistry.dispatch re-enters
     // each handler's namespace, and also re-enters uiRegistry so unqualified ui
     // names resolve inside them.
     wsRegistry.dispatch("core:on_disconnect", gameState);
+
+    // Deliberate teardown (return to menu) already navigated; nothing to report.
+    if (leavingGame) { leavingGame = false; return; }
+
+    // Tell the player what happened, then go back to a screen they can act on.
+    const detail = reason ? `${reason} (code ${code})` : `code ${code !== null ? code : "unknown"}`;
+    const heading = wasClean ? "Disconnected from the server" : "Lost connection to the server";
+    // Return to the Single/Multiplayer chooser, not the connect screen. A drop
+    // or rejection is almost always followed by "pick a different mode" (the
+    // server may be gone, or the choice may have been wrong in the first place),
+    // and the menu reaches Multiplayer in one click. The connect screen still
+    // remembers the last server (localStorage "serverURL"), so returning through
+    // the menu does not lose the address.
+    //
+    // If no menu provider is installed (a stripped-down client, or a game that
+    // only ships connect_screen), fall back to the connect screen so the player
+    // is never stranded.
+    const target = (typeof window.connectMenuProvider === "function")
+        ? "menu"
+        : ((typeof window.connectScreenProvider === "function") ? "connect" : "menu");
+    if (typeof window.returnToScreen === "function") {
+        window.returnToScreen(target, `${heading}: ${detail}`);
+    } else {
+        showClientNotice(`${heading}: ${detail}`, "error", 0);
+    }
 }
 
 // Init handler — only runs until mods_ready is received
@@ -142,9 +175,12 @@ function onSocketMessage(e) {
             // reload wipes it), so console.error is the durable record: the
             // console override above forwards it to the client log WebSocket,
             // which prints it in the terminal running the client asset server.
-            console.error(`MOD LOAD ERROR (${modID}): ${err && err.message ? err.message : err}`, err && err.stack || err);
+            // The notice banner makes it visible to the player as well.
+            const detail = err && err.stack ? err.stack : (err && err.message ? err.message : String(err));
+            console.error(`MOD LOAD ERROR (${modID}): ${detail}`);
             const div = document.getElementById("errorlog");
             if (div) div.innerText += `MOD LOAD ERROR (${modID}): ${err}\n`;
+            showClientNotice(`Mod load error (${modID}): ${err && err.message ? err.message : err}`, "error", 0);
         }
         return;
     }

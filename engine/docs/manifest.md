@@ -368,3 +368,74 @@ def register(registry):
 - If a mod's `register()` raises, the exception propagates (the server treats a
   broken mod as fatal rather than swallowing it), but the namespace stack is
   always restored in a `finally` block.
+
+Load problems are also surfaced **in the browser**, not only in the terminal:
+the server exposes them at `GET /mod_status` and the client puts every error and
+warning on an on-screen banner when the page loads.
+
+## Modpacks
+
+A mods directory can contain **modpacks**: folders that group mods (and further
+modpacks) so a whole set can be switched on or off at once. The two manifests are
+told apart by a single field:
+
+| Field present | The folder is |
+|---|---|
+| `modID` | a **mod** — loaded, streamed to clients |
+| `modpackID` | a **modpack** — a container only; never loaded, never streamed |
+| both | an **error** (a folder is one or the other) |
+
+### Modpack manifest
+
+```json
+{
+    "modpackID": "connect_pack",
+    "name": "Connect Pack",
+    "version": "0.1.0",
+    "description": "Menu + connect screen only.",
+    "enabled": true,
+    "recurse": ["."]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `modpackID` | Required. Marks this folder as a container. Not a mod, so it never appears in the loaded mod list or the client's `load_mod_js` stream. |
+| `enabled` | Defaults to `true`. When `false`, **this whole branch of the recursion ends** — nothing beneath it is discovered. You do not have to disable children individually. |
+| `recurse` | Subdirectories, relative to the pack folder, whose contents are entries (mods or nested packs). **Omit it to default to `["."]`**, meaning every immediate child directory. An explicit list is for packs that want to leave some subdirectories out. `"."` in an explicit list means the pack's own folder, one level down. Entries must stay inside the pack (`..` and absolute paths are rejected with a warning). |
+| `name`, `version`, `description`, `author` | Metadata for humans. `version` is useful for pack identification. |
+
+Discovery is recursive and depth-limited (32 levels). A pack may contain packs.
+A `mods directory` entry with no `manifest.json` is ignored silently, so loose
+files are harmless.
+
+### Rules that bite
+
+- **A `modID` must be unique across the whole tree.** Declaring the same mod in
+  two packs, or in a pack and a loose folder, is a **hard error** that stops the
+  load and names both locations. A modpack should be reproducible; silently
+  letting the later copy win would hide a real mistake.
+- **A folder cannot be both.** Declaring `modpackID` and `modID` in one manifest
+  is a hard error.
+- **Disabling a pack is the pack-switch.** `enabled: false` on the pack is how
+  you turn off a whole set without touching individual mods — the equivalent of
+  a "profile".
+
+### Example: a connect-only client
+
+```
+mods/
+  connect_pack/
+    manifest.json        {"modpackID": "connect_pack", "recurse": ["."], "enabled": true}
+    connect_menu/        the main menu (Singleplayer / Multiplayer)
+    connect_screen/      the server-link screen
+    connect_guard/       connection acceptance (backend)
+  scene_setup/           gameplay mod — disable to connect without it
+  player_position/
+  ...
+```
+
+With only `connect_pack` enabled, the client still shows the menu and the
+connect screen, but no gameplay mod is installed locally — everything the player
+actually plays comes from whichever server they join.
+

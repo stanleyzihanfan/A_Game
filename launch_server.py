@@ -3,8 +3,12 @@
 Game server launcher (wrapper).
 
 Sets PROTEAN_MODS_DIR to this game's mods/ folder, then delegates to the
-vendored Protean-Engine server launcher at engine/launch_server.py. This keeps
-the game's mods in its own repo while the engine stays a reusable subtree.
+vendored Protean-Engine server launcher at engine/launch_server.py.
+
+Use this on a machine dedicated to hosting: it starts the process locked into
+host mode (authoritative game server + asset host) with no interactive menu.
+Players point their client at it and pick Multiplayer. If you just want to play
+— singleplayer or joining someone else — use launch_client.py instead.
 
 The engine launcher is executed IN-PROCESS (not via os.execv) so this wrapper is
 also safe to run from a Jupyter/Colab notebook cell with `%run`. os.execv would
@@ -34,4 +38,4 @@ if not os.path.isfile(ENGINE_LAUNCHER):
 _launcher_spec = importlib.util.spec_from_file_location("_protean_server_launcher", ENGINE_LAUNCHER)
 _launcher = importlib.util.module_from_spec(_launcher_spec)
 _launcher_spec.loader.exec_module(_launcher)
-_launcher.main()
+sys.exit(_launcher.main())

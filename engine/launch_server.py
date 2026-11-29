@@ -1,8 +1,18 @@
 """
 Server launcher script.
 
-Starts the game backend server (Flask + WebSocket) and optionally creates a
-public tunnel via cloudflared so remote clients can connect.
+Starts the game as a *dedicated host*: authoritative game server and asset host
+in one process, with no browser UI of its own. This is the entry point for a
+machine that runs the game for other players — a server box, a container, a
+Colab session — and it is locked into host mode by design.
+
+It also serves the browser page, because the servers are merged: a player who
+opens http://<this-machine>:<port>/ can pick Multiplayer and connect straight
+back to this same host. That page's menu hides Singleplayer, since the process
+is already the server.
+
+Optionally creates a public tunnel via cloudflared so remote clients can
+connect.
 
 The engine's ``server`` package is resolved from the engine root (the folder
 containing this script), so this launcher works both from the engine repo root
@@ -18,6 +28,7 @@ if _ENGINE_ROOT not in sys.path:
     sys.path.insert(0, _ENGINE_ROOT)
 
 from server import core
+from server.discovery import ModpackError
 
 # -- Cloudflared discovery -------------------------------------------------------
 def find_cloudflared():
@@ -40,11 +51,15 @@ def main(argv=None):
     """Entry point. Returns an exit code."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--tunnel", action="store_true", help="Expose via cloudflared tunnel")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Listen on exactly this port (fails if taken). Default: search upward from 5000.")
     args = parser.parse_args(argv)
 
     tunnelProc = None
     try:
-        port = core.start()
+        # Locked to host mode: a dedicated server has no menu and must never be
+        # demoted to a client-only asset host.
+        port = core.start(mode="host", port=args.port)
 
         # -- Tunnel (optional) -----------------------------------------------------
         # Only started when --tunnel is passed (e.g. for public multiplayer).
@@ -63,7 +78,9 @@ def main(argv=None):
                 if text:
                     print(text)
         else:
-            print(f"Server running locally at http://localhost:{port}")
+            print(f"Server running at http://localhost:{port}")
+            print(f"  Browser UI:  http://localhost:{port}/")
+            print(f"  Game socket: ws://localhost:{port}/server")
             # Block forever so the server stays alive
             threading.Event().wait()
 
@@ -71,6 +88,12 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nCtrl+C received, shutting down...")
         return 130
+    except ModpackError as e:
+        # A malformed mods tree (e.g. duplicate modID) is a configuration
+        # mistake, not a crash. Print the actionable message rather than a
+        # traceback that buries it.
+        print(f"\n\033[31mMod tree error:\033[0m\n{e}", file=sys.stderr)
+        return 2
     except BaseException:
         traceback.print_exc()
         return 1

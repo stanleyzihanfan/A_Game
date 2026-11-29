@@ -1,15 +1,20 @@
 // -- Pre-initialization bootstrap ----------------------------------------------
-// Sets up global error handlers, the client log WebSocket, the server
-// connection overlay, the THREE.js scene, and finally bootstraps the game
-// socket once the user submits server credentials.
+// Sets up global error handlers, the client log WebSocket, the main menu /
+// connect screen seam, the THREE.js scene, and finally bootstraps the game
+// socket once the screen provider resolves connection details.
 window.onerror = function(msg, src, line, col, err) {
     const div = document.getElementById("errorlog");
     if (div) div.innerText += `ERROR: ${msg}\n  at ${src}:${line}:${col}\n`;
+    // Startup problems happen before initialization.js installs its console
+    // overrides, so report them on the on-screen banner too — otherwise a
+    // broken mod is only visible in the terminal.
+    showClientNotice(`ERROR: ${msg}`, "error");
     return false;
 };
 window.onunhandledrejection = function(e) {
     const div = document.getElementById("errorlog");
     if (div) div.innerText += `UNHANDLED PROMISE: ${e.reason}\n`;
+    showClientNotice(`UNHANDLED PROMISE: ${e.reason}`, "error");
 };
 
 //Globals
@@ -22,11 +27,62 @@ function encode(msg){
     return msgpack.encode(msg);
 }
 
+// -- On-screen notices ----------------------------------------------------------
+// A small always-available banner for problems the player must see: mod load
+// errors, startup failures, and the reason a connection dropped. Created
+// lazily but attached directly to <body> so it sits above everything,
+// including the menu and connect-screen overlays.
+function ensureNoticeArea() {
+    let area = document.getElementById("core-notices");
+    if (area) return area;
+    area = document.createElement("div");
+    area.id = "core-notices";
+    area.style.cssText = `
+        position: fixed; left: 12px; bottom: 12px; z-index: 3000;
+        display: flex; flex-direction: column; gap: 6px;
+        max-width: min(90vw, 520px); pointer-events: none;
+    `;
+    document.body.appendChild(area);
+    return area;
+}
+
+/**
+ * Show a notice on screen.
+ * @param {string} text  Message to display
+ * @param {"error"|"warn"|"info"} [level]  Severity / styling
+ * @param {number} [durationMs]  Auto-dismiss after this long (0 = sticky)
+ */
+function showClientNotice(text, level = "error", durationMs = 9000) {
+    if (!document.body) return null;
+    const area = ensureNoticeArea();
+    const el = document.createElement("div");
+    const palette = {
+        error: { bg: "rgba(60,12,12,0.96)", border: "#c33", color: "#fff" },
+        warn:  { bg: "rgba(60,45,8,0.96)",  border: "#c93", color: "#fff" },
+        info:  { bg: "rgba(12,24,40,0.96)", border: "#48c", color: "#fff" },
+    }[level] || { bg: "rgba(0,0,0,0.9)", border: "#666", color: "#fff" };
+    el.style.cssText = `
+        background: ${palette.bg}; border: 1px solid ${palette.border};
+        border-left: 4px solid ${palette.border};
+        color: ${palette.color}; font: 13px monospace; padding: 8px 10px;
+        border-radius: 4px; white-space: pre-wrap; word-break: break-word;
+        pointer-events: auto; box-shadow: 0 2px 10px rgba(0,0,0,0.6);
+    `;
+    el.textContent = text;
+    // Click to dismiss early.
+    el.addEventListener("click", () => el.remove());
+    area.appendChild(el);
+    if (durationMs > 0) setTimeout(() => el.remove(), durationMs);
+    return el;
+}
+window.showClientNotice = showClientNotice;
+
 // -- Client log socket ----------------------------------------------------------
-// Separate, independent WebSocket to the client asset server (this launcher),
+// Separate, independent WebSocket to the same merged server (this launcher),
 // used only for console.log/warn/error + window.onerror/onunhandledrejection.
 // Kept fully separate from the game `socket` — mods still report to the game
-// server explicitly via their own ops.
+// server explicitly via their own ops. Both live on one origin now, so the
+// path /clientlog works whether this process is a host or an asset-only client.
 let logSocket = null;
 let logSocketReady = false;
 const logQueue = [];
@@ -57,25 +113,89 @@ function sendClientLog(level, timestamp, args) {
     if (logSocketReady) {
         logSocket.send(payload);
     } else {
-        logQueue.push(payload);
+        if (logQueue.length < LOG_QUEUE_MAX) logQueue.push(payload);
     }
 }
 
 initLogSocket();
 
-// -- Connection Screen ---------------------
-// The pre-connection screen (server URL, player name, password) is now owned by
-// a mod's client_preload script (e.g. mods/connect_screen/client_preload.js),
-// which runs before this file and installs itself on window.connectScreenProvider.
-// The bootstrap simply awaits that provider. If no mod provides a connect screen,
-// we resolve with an error (there is no server link to connect to).
-function getServerURL() {
-    if (typeof window.connectScreenProvider === "function") {
-        return window.connectScreenProvider();
+// -- Mod load report ------------------------------------------------------------
+// Mod discovery/loading happens in the server process before the browser ever
+// connects, so a mod that fails to load would otherwise be invisible to the
+// player. The merged server exposes the report at /mod_status; fetch it and put
+// every error and warning on screen.
+let modStatusPromise = null;
+/**
+ * Fetch this process's mod load report.
+ * @returns {Promise<{errors: string[], warnings: string[], loaded: string[], mode: string}>}
+ */
+function fetchModStatus() {
+    if (!modStatusPromise) {
+        modStatusPromise = fetch("/mod_status", { cache: "no-store" })
+            .then(r => r.ok ? r.json() : { errors: [], warnings: [], loaded: [], mode: "unknown" })
+            .catch(() => ({ errors: [], warnings: [], loaded: [], mode: "unknown" }));
     }
-    return Promise.reject(new Error(
-        "No connect screen provider found. A mod that declares 'client_preload_js' must install itself on window.connectScreenProvider."
-    ));
+    return modStatusPromise;
+}
+window.fetchModStatus = fetchModStatus;
+
+/**
+ * Put every mod load error/warning from this process on the on-screen banner.
+ * @param {boolean} [sticky]  Keep them until clicked (errors) vs auto-dismiss
+ */
+function surfaceModStatus(sticky = true) {
+    fetchModStatus().then(status => {
+        (status.errors || []).forEach(e => showClientNotice(`Mod error: ${e}`, "error", sticky ? 0 : 12000));
+        (status.warnings || []).forEach(w => showClientNotice(`Mod warning: ${w}`, "warn", sticky ? 0 : 12000));
+    });
+}
+window.surfaceModStatus = surfaceModStatus;
+
+// -- Main menu / connection screen ----------------------------------------------
+// Two optional provider seams, both filled by a mod's client_preload script
+// (which runs before this file):
+//
+//   window.connectMenuProvider()   -> connection details, or a falsy value to
+//                                     continue to the connect screen
+//   window.connectScreenProvider() -> { url, playerName, password }
+//
+// A menu mod may install only the menu provider and delegate its Multiplayer
+// branch to window.connectScreenProvider (e.g. the connect_screen mod). The
+// bootstrap drives the sequence:
+//
+//   menu (if present) -> [Singleplayer: promote this process to host]
+//                     -> [Multiplayer: connect screen]
+//                     -> open the game socket
+//
+// returnToScreen() is the return path: a mod calls it to bring the menu or the
+// connect screen back after a disconnect, instead of making the player reload.
+function menuProvider() {
+    return typeof window.connectMenuProvider === "function" ? window.connectMenuProvider : null;
+}
+function connectProvider() {
+    return typeof window.connectScreenProvider === "function" ? window.connectScreenProvider : null;
+}
+
+/**
+ * Resolve a connection, driving the menu and/or connect screen as needed.
+ * @returns {Promise<{url: string, playerName: string, password: string}>}
+ */
+async function resolveConnection() {
+    // 1. Menu, if a mod provides one. It may answer with a full connection
+    //    (singleplayer) or resolve falsy to continue to the connect screen.
+    const showMenu = menuProvider();
+    if (showMenu) {
+        const choice = await showMenu();
+        if (choice && choice.url) return choice;
+    }
+    // 2. Connect screen.
+    const showConnect = connectProvider();
+    if (!showConnect) {
+        throw new Error(
+            "No connect screen provider found. A mod that declares 'client_preload_js' must install itself on window.connectScreenProvider."
+        );
+    }
+    return showConnect();
 }
 
 // -- Sequential dynamic script loader ------------------------------------------
@@ -83,7 +203,10 @@ function getServerURL() {
 // next. Ensures the socket is initialized before all scripts that require it run.
 function loadScriptSequential(srcList) {
     return srcList.reduce((chain, src) => chain.then(() => new Promise((resolve, reject) => {
+        // Skip a script already present (e.g. after a return-to-menu).
+        if (document.querySelector(`script[data-core-src="${src}"]`)) { resolve(); return; }
         const s = document.createElement("script");
+        s.dataset.coreSrc = src;
         s.src = src;
         s.onload = resolve;
         s.onerror = () => reject(new Error(`Failed to load script: ${src}`));
@@ -94,7 +217,7 @@ function loadScriptSequential(srcList) {
 // -- Globals shared across scripts -----------------------------------------------
 // These stay as top-level let/const so later classic <script> tags can see
 // them as bare identifiers, same pattern as before.
-let socket;                       // game socket, assigned once the URL is resolved
+let socket = null;                 // game socket, assigned when a connection resolves
 const wsRegistry = new Registry(); // WebSocket op handler registry
 const gameState = new GameState(); // central client-side game state store
 let playerName = "";
@@ -106,26 +229,125 @@ let playerPassword = "";
 // `window` so the mod's other client scripts can still reference them as bare
 // globals, and so main.js's render loop can use them at runtime.
 
-// -- Bootstrap: resolve URL, open socket, then load the rest in order ----------
-(async () => {
-    // Load scripts and wait for user input concurrently
+// -- Bootstrap: resolve connection, open socket, then load the rest in order ---
+/**
+ * Bring up the session. Safe to call again after a disconnect: a resolved
+ * connection replaces the old socket, and whichever server we connect to
+ * streams its own mod scripts for this connection.
+ */
+async function bootstrap() {
+    // Report mod load problems as soon as the page is up.
+    surfaceModStatus();
+
+    // Load bootstrap scripts and wait for the player to pick a connection
+    // concurrently, so a slow menu does not stall the script loads.
     const [, connectInfo] = await Promise.all([
         loadScriptSequential([
             "client/scripts/initialization.js",
             "client/scripts/main.js"
         ]),
-        getServerURL()
+        resolveConnection()
     ]);
 
     playerName = connectInfo.playerName;
     playerPassword = connectInfo.password;
-    socket = new WebSocket(connectInfo.url);
+    openGameSocket(connectInfo.url);
+}
+
+/**
+ * Open the game socket and wire its handlers.
+ * @param {string} url  Already-normalized WebSocket URL
+ */
+function openGameSocket(url) {
+    if (socket) {
+        // Detach the old socket so its close handler cannot fire a spurious
+        // "connection lost" notice for a session we are deliberately leaving.
+        socket.onopen = socket.onmessage = socket.onclose = null;
+        try { socket.close(); } catch (e) { /* already closed */ }
+    }
+    socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     socket.onopen = onSocketOpen;
     socket.onmessage = onSocketMessage;
     socket.onclose = onSocketClose;
-})().catch(err => {
+    // Leftover buffers belong to the previous session.
+    gameState.set(["core:server_receive_buffer"], [], true);
+    gameState.set(["core:initialized"], false, true);
+}
+window.openGameSocket = openGameSocket;
+
+/**
+ * Hide any pre-game screens that are currently showing, except `keep`.
+ *
+ * Providers register a hider with registerScreenHider(name, fn). Callers use
+ * this before showing a new screen so a previous one does not linger behind it.
+ *
+ * Preload scripts are injected BEFORE this file, so `window.registerScreenHider`
+ * does not exist yet when they run. Preloads therefore either call it directly
+ * (when present) or push onto `window.__screenHiderQueue`; both are honoured
+ * here so registration order never matters.
+ *
+ * @param {"menu"|"connect"} [keep]  Screen to leave alone
+ */
+const screenHiders = {};
+function registerScreenHider(name, fn) { screenHiders[name] = fn; }
+function dismissScreens(keep) {
+    for (const [name, hide] of Object.entries(screenHiders)) {
+        if (name === keep) continue;
+        try { hide(); } catch (e) { console.warn(`[core] hiding ${name} failed:`, e); }
+    }
+}
+// Adopt anything a preload queued up before this file ran.
+if (Array.isArray(window.__screenHiderQueue)) {
+    for (const [name, fn] of window.__screenHiderQueue) {
+        if (typeof fn === "function") screenHiders[name] = fn;
+    }
+    window.__screenHiderQueue = [];
+}
+window.registerScreenHider = registerScreenHider;
+window.dismissScreens = dismissScreens;
+
+/**
+ * Return to a screen after a disconnect or from an in-game menu.
+ *
+ * @param {"menu"|"connect"} name  Which provider to show
+ * @param {string} [notice]        Optional message to surface first (e.g. why)
+ */
+function returnToScreen(name, notice) {
+    if (notice) showClientNotice(notice, "warn", 12000);
+    const provider = name === "menu" ? menuProvider() : connectProvider();
+    if (!provider) {
+        // No such provider: the only safe fallback is a fresh page. That also
+        // resets the socket, the mod registry, and every mod's state.
+        showClientNotice(`Cannot return to ${name} (no provider installed); reloading.`, "warn");
+        location.reload();
+        return;
+    }
+    // Reset gameplay state so the client-side mods start from a clean slate.
+    gameState.set(["core:initialized"], false, true);
+    // Hide any screen left over from the last attempt. The connect screen is
+    // deliberately kept open underneath the menu when the player picks
+    // Multiplayer, so returning to the menu after a failure would otherwise
+    // leave a stale connect screen dangling behind it.
+    if (typeof window.dismissScreens === "function") window.dismissScreens(name);
+    Promise.resolve(provider()).then(info => {
+        // A screen may resolve with connection details (reconnect) or with a
+        // falsy value (it handled navigation itself, e.g. by reloading).
+        if (info && info.url) {
+            playerName = info.playerName;
+            playerPassword = info.password;
+            openGameSocket(info.url);
+        }
+    }).catch(err => {
+        // The player backed out, or the screen failed; stay where we are.
+        console.warn(`[core] ${name} provider rejected:`, err && err.message ? err.message : err);
+    });
+}
+window.returnToScreen = returnToScreen;
+
+bootstrap().catch(err => {
     console.error("Bootstrap failed:", err);
     const div = document.getElementById("errorlog");
     if (div) div.innerText += `BOOTSTRAP ERROR: ${err}\n`;
+    showClientNotice(`Could not start: ${err && err.message ? err.message : err}`, "error", 0);
 });

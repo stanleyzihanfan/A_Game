@@ -112,6 +112,27 @@ let tickDelta = 0; // accumulator for fixed game ticks
 let tickrate = 1 / 20; // 20 ticks per second
 gameState.set(["core:client_send_buffer"], {}, true);
 
+/**
+ * Dispatch a hook from the render/tick loop, swallowing a handler failure.
+ *
+ * wsRegistry.dispatch() re-throws after logging, which is the right contract
+ * for callers that control the flow. In the render loop it is not: a single
+ * failing mod handler used to abort the whole frame, so the code AFTER the
+ * dispatch — crucially the socket send — never ran. One broken mod could
+ * therefore silently stop a client from ever sending input, with the only
+ * symptom being "nothing happens". Each hook dispatch is isolated here so a
+ * bad mod degrades to "that mod stops working", not "the client goes mute".
+ *
+ * @param {string} op  Hook to dispatch
+ */
+function dispatchSafely(op) {
+    try {
+        wsRegistry.dispatch(op, gameState);
+    } catch (e) {
+        // Already logged with the handler name by dispatch(); nothing to add.
+    }
+}
+
 function loop() {
     requestAnimationFrame(loop);
 
@@ -125,13 +146,26 @@ function loop() {
     while (tickDelta >= tickrate) {
         gameState.set(["core:deltaTime"], tickrate, true);
         if (gameState.get(["core:initialized"]))
-            wsRegistry.dispatch("core:tick", gameState);
-        socket.send(
-            encode({
-                op: "sync_with_server",
-                params: gameState.get(["core:client_send_buffer"]),
-            }),
-        );
+            dispatchSafely("core:tick");
+        // Only send while the socket is actually open. After a disconnect the
+        // socket is CLOSING/CLOSED, and send() would throw InvalidStateError on
+        // every frame for as long as the page is up — flooding the log socket
+        // and burying the real error. The send buffer is discarded instead;
+        // it is meaningless without a live session.
+        if (socket && socket.readyState === WebSocket.OPEN) {
+            try {
+                socket.send(
+                    encode({
+                        op: "sync_with_server",
+                        params: gameState.get(["core:client_send_buffer"]),
+                    }),
+                );
+            } catch (e) {
+                // A send can still fail if the socket closes between the check
+                // and the call. Drop the frame rather than throwing every frame.
+                console.warn(`[core] send failed: ${e && e.message ? e.message : e}`);
+            }
+        }
         gameState.set(["core:client_send_buffer"], {}, true);
         tickDelta -= tickrate;
         gameState.set(["core:server_receive_buffer"], []);
@@ -139,9 +173,15 @@ function loop() {
     // Make sure the pointer-lock listener is attached once the scene mod's
     // canvas exists (the scene mod loads right before mods_ready).
     if (window.ensurePointerLock) window.ensurePointerLock();
-    // Update camera and render frame
-    wsRegistry.dispatch("core:update_camera", gameState);
+    // Update camera and render frame.
+    // Only dispatch core:update_camera once the scene exists. Mods that handle
+    // this hook (e.g. player_position) touch the camera directly, and mods load
+    // in dependency/alphabetical order — a camera-using mod can be evaluated
+    // before scene_setup defines window.camera. Dispatching early would throw
+    // a "camera is not defined" ReferenceError on every frame until the scene
+    // arrived. The renderer check is the natural gate for "the scene is up".
     if (window.renderer && window.scene && window.camera) {
+        dispatchSafely("core:update_camera");
         window.renderer.render(window.scene, window.camera);
     }
 }

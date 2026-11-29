@@ -32,6 +32,19 @@ def handle_connect_request(gamestate, registry):
 
     Accepting also creates the player's state entry (first login) or flips the
     existing player back online; rejecting leaves the stored online flag alone.
+
+    Stale sessions
+    --------------
+    `online` is an in-memory flag, and it is cleared by the socket handler's
+    cleanup when a connection closes. A connection that died without a close
+    frame (network drop, killed client) is cleaned up by the server's liveness
+    reaper, and core already discards an abandoned record before dispatching
+    this hook — so by the time we look, `online` reflects reality.
+
+    This handler therefore stays a plain policy decision: it never inspects
+    sockets. If `online` is somehow still set, the session is genuinely live
+    from the server's point of view, and rejecting the duplicate login is
+    correct.
     """
     request = gamestate.get(["core:connect_request"])
     playerName = request["playerName"]

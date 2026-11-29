@@ -1,0 +1,9 @@
+{
+    "modpackID": "connect_pack",
+    "name": "Connect Pack",
+    "version": "0.1.0",
+    "description": "Everything needed to open the launcher and join a server, and nothing else: the main menu, the connect screen, and the connection guard. Everything is a container of mods, not a mod itself, so it never appears in the loaded mod list. To run a lean client that only connects to servers, enable this pack and disable the other entries in the mods directory.",
+    "author": "A_Game",
+    "enabled": true,
+    "recurse": ["."]
+}
