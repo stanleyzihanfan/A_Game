@@ -57,14 +57,83 @@ with only `client_js` is client-side only.
 client asset server injects them into the page **before** the bootstrap scripts
 run, so they execute before any WebSocket connection is made. They are **not**
 namespaced and **not** streamed over the socket — they are served by the client
-asset server from the mods directory. This is how a mod owns the pre-connection
-screen: it installs a provider on `window` (e.g. `window.connectScreenProvider`)
-that the bootstrap awaits before opening the socket.
+asset server from the mods directory. This is how a mod owns a pre-connection
+screen. Two providers are checked, in order:
+
+| Global | Purpose |
+|---|---|
+| `window.connectMenuProvider` | The main menu (Singleplayer / Multiplayer). May resolve with connection details, or with nothing to continue to the connect screen. |
+| `window.connectScreenProvider` | The server-link screen. Resolves `{url, playerName, password}`. |
+
+The bootstrap shows the menu if one exists, then the connect screen, then opens
+the socket. A menu mod typically delegates its Multiplayer branch simply by
+resolving `null` and letting `connect_screen` take over.
+
+### Returning to a screen
+
+A disconnect or rejection returns the player to the **menu**, not the connect
+screen, since the usual next move is to pick a different mode; the connect screen
+remembers the last server address, so nothing is lost. Preloads may register a
+hider via `window.registerScreenHider(name, fn)` (or queue one on
+`window.__screenHiderQueue` when the seam does not exist yet, which is the normal
+case because preloads run first) so the engine can hide a stale screen instead of
+leaving two stacked.
+
+`window.returnToScreen("menu" | "connect", notice)` brings a provider back after
+a session ends — used by the pause menu's "Return to Menu" and by the automatic
+recovery when the connection drops. Preload providers must therefore be
+**re-showable**: detach their listeners on submit and re-attach on re-entry
+rather than resolving a closed promise.
 
 Because client scripts are `eval()`ed (not `import`ed), **top-level `const` /
 `let` are not visible to other scripts**. Anything another mod needs — the
 Three.js scene, renderer, camera, geometry, materials — must be attached to
 `window` (see `mods/scene_setup/client.js`).
+
+## Server modes
+
+The game server and the client asset server are **one process**. `start(mode=...)`
+decides what that process is:
+
+| Mode | Serves assets | `/server` accepts connections | Tick loop |
+|---|---|---|---|
+| `host` | yes | yes | yes |
+| `client` | yes | **no** (closed with 1013) | **no** |
+
+The `/server` route is registered **once at import**, in every mode, and the
+handler decides authority per connection. It is not mounted on demand when a
+process is promoted, because Flask refuses to register routes once the
+application has handled its first request — and promotion happens *inside* a
+request (`PUT /local_host`). Adding the route then would raise
+`AssertionError: The setup method 'route' can no longer be called`. If you add
+a route to the engine, register it at import for the same reason.
+
+- `launch_client.py` starts in `client` mode and shows the menu. Choosing
+  **Singleplayer** promotes the process to `host` (via `PUT /local_host`, guarded
+  by a launch token) and connects to `ws://<same host>/server`. Choosing
+  **Multiplayer** leaves it in `client` mode and connects to a remote server.
+- `launch_server.py` is **locked to `host`** — a dedicated machine with no menu.
+
+In `client` mode the local mods are still imported, but with no tick thread
+and a socket handler that refuses every connection, nothing they register can
+ever run. A player connecting to a remote server runs that server's mods,
+streamed over the socket as always; only *preload* mods (menu, connect screen)
+are always local.
+
+`["core:isHost"]` publishes the answer for mods that need it — e.g. the pause
+menu only offers Pause when this process is authoritative.
+
+## Tick rate and pausing
+
+`["core:tickRate"]` (seconds per tick, default `0.05`) is read **every
+iteration**, so a mod can change it at runtime. Setting it to `0` meaningfully
+**pauses the world**: the simulation step is skipped, while per-client display
+data keeps flowing so the client's camera stays live. Because the pause flag has
+to be readable in client input, the tick hook still runs once per iteration
+while paused; mods that mutate the world should check the pause state
+themselves. Only a `host` should pause — a multiplayer client must not stop
+someone else's world.
+
 
 ## 3. Namespacing
 

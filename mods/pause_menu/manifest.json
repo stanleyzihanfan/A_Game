@@ -1,0 +1,14 @@
+{
+    "modID": "pause_menu",
+    "namespace": "pause_menu",
+    "name": "Pause Menu",
+    "version": "0.1.0",
+    "description": "In-game Escape menu: pause/resume (singleplayer only), and return to the main menu. Pausing zeroes the server tick rate; it does not stop the server process, and it is only offered when this client is hosting locally.",
+    "author": "A_Game",
+    "backend_py": "main.py",
+    "client_js": "client.js",
+    "client_preload_js": "",
+    "dependencies": [],
+    "optional_dependencies": [],
+    "incompatibilities": []
+}

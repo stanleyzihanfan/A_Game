@@ -136,7 +136,14 @@
     // -- Provider ---------------------------------------------------------------
     // The bootstrap awaits this. It shows the screen, collects the inputs, and
     // resolves with { url, playerName, password }.
-    function getServerURL() {
+    //
+    // Optional argument: `notice` is shown in the error line when the screen is
+    // re-opened after a disconnect (the bootstrap passes the reason). The screen
+    // is deliberately RE-SHOWABLE: after hiding on submit it detaches its
+    // listeners, so a second call must rewire them rather than reuse the closed
+    // promise. That is what lets a dropped connection return the player here
+    // instead of stranding them on a frozen world.
+    function getServerURL(notice) {
         return new Promise((resolve, reject) => {
             const overlay = document.getElementById(SCREEN_ID);
             if (!overlay) {
@@ -149,12 +156,22 @@
             const button = document.getElementById("server-url-submit");
             const errorDiv = document.getElementById("server-url-error");
 
-            input.value = localStorage.getItem("serverURL") || "";
-            nameInput.value = localStorage.getItem("playerName") || "";
+            // Only seed fields that are empty, so a re-opened screen keeps what
+            // the player already typed instead of resetting it. Fall back to a
+            // localhost guess rather than leaving the field blank: the common
+            // case is joining a game on this machine, and the static page is
+            // itself served from the port a local host would be on.
+            if (!input.value) {
+                input.value = localStorage.getItem("serverURL")
+                    || `${location.protocol}//${location.host}`;
+            }
+            if (!nameInput.value) nameInput.value = localStorage.getItem("playerName") || "";
+            errorDiv.innerText = notice || "";
 
             function show() { overlay.classList.add("connect-visible"); }
             function hide() { overlay.classList.remove("connect-visible"); }
             show();
+            if (!notice) input.focus();
 
             function submit() {
                 const raw = input.value.trim();
@@ -178,17 +195,21 @@
                 // password intentionally not persisted
 
                 hide();
-                button.removeEventListener("click", submit);
-                input.removeEventListener("keydown", onKeydown);
-                nameInput.removeEventListener("keydown", onKeydown);
-                passwordInput.removeEventListener("keydown", onKeydown);
-
+                detach();
                 resolve({ url: normalized, playerName, password });
             }
             function onKeydown(e) {
                 if (e.key === "Enter") submit();
             }
+            function detach() {
+                button.removeEventListener("click", submit);
+                input.removeEventListener("keydown", onKeydown);
+                nameInput.removeEventListener("keydown", onKeydown);
+                passwordInput.removeEventListener("keydown", onKeydown);
+            }
 
+            // Clear any listeners left by a previous invocation before adding.
+            detach();
             button.addEventListener("click", submit);
             input.addEventListener("keydown", onKeydown);
             nameInput.addEventListener("keydown", onKeydown);
@@ -203,5 +224,17 @@
     // Expose the provider to the bootstrap. Use a distinct, namespaced global so
     // other preload mods can coexist.
     window.connectScreenProvider = getServerURL;
+    // Let the engine hide this screen when it shows a different one. Resolved
+    // through the DOM rather than the closure above, because that `hide` only
+    // exists while a connection attempt is pending.
+    const hideScreen = () => {
+        const el = document.getElementById(SCREEN_ID);
+        if (el) el.classList.remove("connect-visible");
+    };
+    if (typeof window.registerScreenHider === "function") {
+        window.registerScreenHider("connect", hideScreen);
+    } else {
+        (window.__screenHiderQueue = window.__screenHiderQueue || []).push(["connect", hideScreen]);
+    }
     console.log(`[${NS}] connect screen installed (preload).`);
 })();

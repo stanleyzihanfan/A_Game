@@ -6,10 +6,17 @@ is a folder under the game's mods directory (set via `PROTEAN_MODS_DIR`, or
 server start. It can contribute server-side logic (Python), client-side logic
 (JavaScript), or both.
 
+The mods directory may also contain **modpacks** — folders whose manifest has a
+`modpackID` instead of a `modID`. A modpack is a container that groups mods (and
+nested modpacks) so a whole set can be switched on or off with one flag. See
+[Modpacks](manifest.md#modpacks). Discovery is recursive either way; modpack
+manifests themselves are never loaded or streamed.
+
 ## Table of contents
 
 | Topic | File |
 |---|---|
+| Launcher command-line flags and environment variables | [Launcher CLI](cli.md) |
 | Concepts, lifecycle, and the namespacing rule | [Concepts](concepts.md) |
 | The `manifest.json` schema | [Manifest](manifest.md) |
 | Server API — `Registry` (Python) | [Server: Registry](server_registry.md) |

@@ -64,12 +64,32 @@ input hooks (see `core:keydown` / `core:keyup` below). Each handler is called as
 | `core:update_camera` | Every render frame (`requestAnimationFrame`), in the render loop. | Apply camera transform. Dispatched by `main.js` right before `renderer.render(...)`. |
 | `core:keydown` | On a key press, when the game screen is focused. | Handle gameplay key-down. `gameState` already has `["core:keys", e.code]` set. Dispatched by the input mod owning `window.inputMod` (e.g. `inputLib`), or by the `main.js` fallback when no mod owns input. |
 | `core:keyup` | On a key release, when the game screen is focused. | Handle gameplay key-up. Same dispatch ownership as `core:keydown`. |
-| `core:on_disconnect` | When the game socket closes. | Client-side cleanup (mirrors the server `core:on_player_disconnect`). The engine sets `["core:disconnect"]` with `{code, reason, wasClean}` first. If the socket never fully opened, no handlers may be registered yet — `dispatch()` is then a no-op. |
+| `core:on_disconnect` | When the game socket closes. | Client-side cleanup (mirrors the server `core:on_player_disconnect`). The engine sets `["core:disconnect"]` with `{code, reason, wasClean}` first. If the socket never fully opened, no handlers may be registered yet — `dispatch()` is then a no-op. After this hook the engine automatically returns the player to the **Single/Multiplayer menu** (or the connect screen if no menu provider is installed) with a notice explaining the close code/reason. The connect screen saves the server address in `localStorage["serverURL"]`, so going back through the menu keeps it. Set `window.leavingGame = true` before closing the socket deliberately, to suppress that recovery. |
 
 ### Client hook argument details
 
 **`core:tick`** — called with `(gameState)`. Read server messages with
 `gameState.readServerMessages()`, push input with `gameState.addToSendBuffer()`.
+
+**Dispatch is fault-isolated in the render loop.** The engine's render/tick loop
+wraps each `core:tick` / `core:update_camera` dispatch so a throwing handler
+cannot abort the frame. Without that, one broken handler would also skip the
+socket send and silently stop the client from sending input at all. Call
+`wsRegistry.dispatch()` directly, rather than relying on the loop, when you need
+the exception to propagate.
+
+**`addToSendBuffer()` needs an active namespace.** It auto-prefixes an
+unqualified key with the *currently active* namespace and throws if none is
+active. Mod code runs inside its namespace while being `eval()`ed, but a DOM
+event handler registered then runs later, outside it. Wrap such writes:
+
+```js
+function sendPause(paused) {
+    gameState.pushNamespace(NS);
+    try { gameState.addToSendBuffer("setPaused", paused); }
+    finally { gameState.popNamespace(); }
+}
+```
 
 **`core:keydown` / `core:keyup`** — called with `(gameState)`. `gameState` has
 `["core:keys", e.code]` set to `true`/`false` before the hook fires.

@@ -14,6 +14,24 @@ messages are [msgpack](https://msgpack.org) encoded as objects of the form:
 The server helpers `encode`/`decode` wrap the msgpack library
 (`server/core.py`). The client uses `msgpack-lite` (`encode`/`msgpack.decode`).
 
+## Endpoints
+
+The game server and the client asset server are **one process on one port**, so
+everything below is same-origin. A single process exposes:
+
+| Path | Kind | Purpose |
+|---|---|---|
+| `/` | HTTP | The browser page, with mod preload scripts injected |
+| `/<path:filename>` | HTTP | Engine files, then the mods directory |
+| `/server` | WebSocket | The game protocol (this document). **Host mode only** |
+| `/clientlog` | WebSocket | Browser console relay to the launching terminal |
+| `/mod_status` | HTTP | JSON mod load report (`errors`, `warnings`, `loaded`, `mode`) so the browser can display startup failures |
+| `/launch_token`, `/local_host` | HTTP | Singleplayer promotion, installed only by the interactive menu launcher |
+
+Because `/server` lives on the same origin as the page, the client derives the
+game URL from `location.host` — there is no second port to discover and no
+cross-origin WebSocket.
+
 ## Handshake sequence
 
 A new connection goes through a fixed order. A mod's `client.js` is streamed
@@ -28,6 +46,44 @@ during this handshake, before the game loop starts.
 | 5 | server → client | `{"op": "mods_ready", "params": []}` | All mod scripts sent. |
 | 6 | server → client | `{"op": "core:sync_with_client", "data": {...}}` | One-time init payload for the connecting client (filled by `core:on_player_connect` handlers). |
 | 7 | client → server | `{"op": "client_init_done", "params": []}` | Client finished loading. |
+
+### Ports
+
+The game socket shares the assets port, so there is only ever one port to
+forward or tunnel. `core.start(mode, port=None, port_start=5000)`:
+
+- `port_start` — the search begins here and walks upward past ports already in
+  use. `launch_client.py` passes 8000, `launch_server.py` uses the default 5000,
+  so the two launchers do not collide on one machine.
+- `port` — an exact port, used as given. If it is taken the process exits
+  rather than relocating.
+
+### Connection liveness
+
+WebSocket pings are enabled on every route (`SOCK_SERVER_OPTIONS`), every
+`PROTEAN_PING_INTERVAL` seconds (default 15). If a peer misses a pong, the
+server's reader closes the connection itself, so the socket handler's cleanup
+runs and the player is marked offline. Browsers answer pings automatically, so
+this needs nothing from a client mod.
+
+This exists because a connection can die without a close frame — laptop
+suspended, cable pulled, process killed. Without pings the server sits blocked
+in `receive()` indefinitely, holding the player's name, and their next retry is
+rejected as "already online".
+
+As a second line of defence the tick loop reaps connections that look abandoned:
+a `ready` connection silent for `PROTEAN_SOCKET_TIMEOUT` seconds (default 45),
+or one still in the handshake far past the timeout. Reaping marks the player
+offline. If a connection arrives for a name held by an abandoned record, it
+**takes over** that name instead of being refused; a name held by a genuinely
+live session is still rejected.
+
+Both values are read from the environment at import:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PROTEAN_PING_INTERVAL` | `15` | Seconds between pings (dead peer detected after roughly one interval) |
+| `PROTEAN_SOCKET_TIMEOUT` | `45` | Silence after which a `ready` connection is reaped |
 
 ## Messages
 
@@ -89,3 +145,21 @@ init and for per-tick per-client display data.
   consume `sync_with_client`.
 - A raw message whose op is neither a known core op nor a registered mod hook is
   ignored (or logged) by whichever side receives it.
+
+## Client lifecycle notes
+
+Three behaviors in the client bootstrap affect mods:
+
+- **Preload scripts come from the local process, never the wire.** `client_preload_js`
+  is injected by whichever server served the page. A player connecting to a
+  remote server still runs their *own* menu and connect screen; only the mods
+  streamed in step 4 come from that server.
+- **The socket can be replaced mid-session.** After a disconnect the client
+  returns to a screen and opens a new socket to whichever server is chosen next.
+  Mod scripts are re-streamed for the new connection, so don't assume a mod is
+  loaded only once per page lifetime.
+- **Sends are guarded.** The client sends `core:sync_with_server` only while the
+  socket is `OPEN`; the buffer is discarded otherwise. A mod that needs a
+  guaranteed delivery (e.g. "unpause before leaving") should flush before
+  tearing the session down.
+

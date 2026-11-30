@@ -4,20 +4,18 @@ A voxel/block game built on **Protean-Engine** — a reusable, moddable
 client-server game engine. This repo is the game itself: it vendors the engine
 as an `engine/` subtree and adds the game's own mods in `mods/`.
 
-The engine is split into two separate processes:
+The engine runs as **one process** that is either a game server or an asset host
+for a remote one:
 
-- **Backend (`engine/server/`)** — a Flask server that owns the game WebSocket,
-  runs the fixed-timestep tick loop, holds authoritative game state, and loads
-  mods.
-- **Client (`engine/client/`)** — a separate Flask asset server that serves the
-  HTML page (`engine/client/frontend.html`) plus static JS/CSS, and provides a
-  WebSocket endpoint that relays browser console logs to the terminal.
+- **Host mode** — an authoritative Flask server owning the game WebSocket, the
+  fixed-timestep tick loop, mod loading, *and* the browser page and its assets.
+- **Client mode** — the same process serving only the browser page and console
+  relay, for a player who connects to a remote server. Local mods are not run;
+  whichever server they join streams its own.
 
-Both are launched from the repository root via `launch_server.py` and
-`launch_client.py`. The root launchers set the `PROTEAN_MODS_DIR` env var to
-this game's `mods/` folder, then delegate to the engine launchers under
-`engine/`. Mods live in `mods/` and are auto-discovered from their
-`manifest.json` (see `engine/server/mod_loader.py`).
+Both modes serve the frontend and static files. Mods live in `mods/` and are
+auto-discovered from their `manifest.json` (see `engine/server/mod_loader.py`),
+including from inside modpacks.
 
 ## Quick start
 
@@ -27,20 +25,104 @@ Install dependencies:
 pip install flask flask-cors flask-sock msgpack
 ```
 
-Start the backend server (it picks a free port, defaults to 5000):
-
-```bash
-python3 launch_server.py
-```
-
-Start the client asset server (serves the frontend page on port 8000):
+**To play** (singleplayer or joining someone else):
 
 ```bash
 python3 launch_client.py
 ```
 
-Then open the client URL (`http://localhost:8000`) in a browser and enter the
-backend server link (`http://localhost:5000`) on the connect screen.
+Open the URL it prints. The main menu offers:
+
+- **Singleplayer** — this process becomes the server and you join it on the same
+  port. No second process, no second port.
+- **Multiplayer** — enter a server link (`http://host:port`) on the connect
+  screen. If the connection later drops, you are returned to that screen with a
+  notice explaining why.
+
+**To host for others** (a dedicated machine, no menu):
+
+```bash
+python3 launch_server.py
+```
+
+This is locked to host mode. Players point their client at
+`http://<this-machine>:<port>/`, which serves the page *and* accepts the game
+connection. Press `Esc` in game for the pause menu (singleplayer only) and
+return-to-menu.
+
+### Options
+
+`launch_client.py` accepts:
+
+| Flag | Effect |
+|---|---|
+| `--mode menu` (default) | Start as an asset host; the menu can promote it to host for Singleplayer. |
+| `--mode client` | Asset-only: connect to servers only, Singleplayer hidden. |
+| `--mode host` | Equivalent to `launch_server.py`. |
+| `--port N` | Listen on exactly this port (fails loudly if taken). |
+| `--tunnel` | Expose the page publicly via cloudflared. |
+
+`launch_server.py` accepts:
+
+| Flag | Effect |
+|---|---|
+| `--port N` | Listen on exactly this port (fails loudly if taken). |
+| `--lan` | Explicitly bind all interfaces and print the LAN address to share. |
+| `--host ADDR` | Bind a specific interface (`127.0.0.1` keeps it local-only). |
+| `--tunnel` | Expose the server publicly via cloudflared. |
+
+These tables are summarised here for convenience; the canonical reference for
+every flag and environment variable is
+[engine/docs/cli.md](engine/docs/cli.md).
+
+### Playing over the LAN
+
+The server already binds `0.0.0.0`, so other machines on the network can
+connect out of the box. On startup it prints the address to hand out:
+
+```
+  LAN (others connect here): http://192.168.1.42:5000/
+```
+
+Players open that URL in their browser, or type `http://192.168.1.42:5000` into
+the Multiplayer connect screen. Everything (page *and* game socket) is on the
+one port. If `localhost` works but another machine can't connect, the process is
+fine — look at the host's firewall (macOS asks whether to allow incoming
+connections for Python) rather than the launcher.
+
+Ports are chosen so the two launchers do not collide by default:
+
+| Launcher | Default |
+|---|---|
+| `launch_client.py` | Search upward from **8000** |
+| `launch_server.py` | Search upward from **5000** |
+
+The search skips a port that is already in use, so both can run on one machine.
+Pass `--port` to pin an exact port — that one is used as-is and the process
+exits if it is taken, rather than quietly listening somewhere else.
+
+### Disconnects and reconnecting
+
+If a connection dies — or the server rejects it — the player is returned to the
+**Single/Multiplayer menu** with a notice showing the close code and reason,
+rather than straight to the connect screen. Choosing Multiplayer again reopens
+the connect screen with the last server address still filled in (it is saved in
+`localStorage` under `serverURL`), so returning through the menu does not lose
+where you were. Reconnecting is immediate: a session that
+died without a close frame (sleep, network drop, killed tab) does not lock the
+player out of their own name.
+
+The server sends WebSocket pings and reaps silent connections, so a dead
+connection is detected rather than held forever. Two environment variables tune
+it:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PROTEAN_PING_INTERVAL` | `15` | Seconds between pings, for noticing a dead peer |
+| `PROTEAN_SOCKET_TIMEOUT` | `45` | Silence after which a connection is dropped |
+
+A name held by a genuinely live session is still rejected as "already online";
+only an abandoned session is taken over.
 
 ### Public multiplayer (tunnel)
 
@@ -56,15 +138,24 @@ python3 launch_client.py --tunnel
 
 ```
 engine/           Vendored Protean-Engine (git subtree; reusable, sandbox-free)
-  server/         Backend engine (Flask + WebSocket + tick loop + mod loader)
-  client/         Client asset server + browser frontend
+  server/         Engine backend: game server, tick loop, mod loader, discovery
+  client/         Browser page, static assets, console relay
   docs/           Modding API reference (built with MkDocs)
-  launch_server.py  Engine backend entry point
-  launch_client.py  Engine client entry point
+  launch_server.py  Engine host entry point (locked to host mode)
+  launch_client.py  Engine interactive entry point (menu, host/client choice)
 mods/             This game's mods, each a folder with manifest.json + code
-launch_server.py  Game root launcher (sets PROTEAN_MODS_DIR=mods, delegates)
-launch_client.py  Game root launcher (sets PROTEAN_MODS_DIR=mods, delegates)
+  connect_pack/     Modpack: main menu, connect screen, connect guard
+  pause_menu/       In-game Escape menu (singleplayer pause, return to menu)
+launch_server.py  Game root host launcher (sets PROTEAN_MODS_DIR=mods)
+launch_client.py  Game root client launcher (sets PROTEAN_MODS_DIR=mods)
 ```
+
+## Running a connect-only client
+
+To play entirely on servers without installing gameplay mods locally, disable
+the gameplay entries in `mods/` and keep `connect_pack`. See
+[modpacks](engine/docs/manifest.md#modpacks) — a modpack's `enabled: false`
+switches off everything beneath it in one line.
 
 The `engine/` folder is a subtree of the
 [`Protean-Engine`](https://github.com/stanleyzihanfan/Protean-Engine) repo. To

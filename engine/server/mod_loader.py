@@ -22,6 +22,9 @@ mod to be skipped.
 """
 import os, json, importlib.util, re
 
+from . import discovery
+from .discovery import ModpackError
+
 class ModIncompatibilityError(Exception):
     """Raised when two loaded mods declare an incompatibility.
 
@@ -712,33 +715,40 @@ def load_mods(registry, game_state=None):
     onto the registry (and game state, if given) so unqualified names/keys
     auto-prefix with it.
 
+    Discovery is recursive and modpack-aware (see server/discovery.py): the mods
+    directory may contain loose mods, modpacks, or modpacks nested inside
+    modpacks. Modpack manifests are containers and never appear in the result.
+
     :param registry: Handler registry mods register against
     :param game_state: Optional game state to namespace during loading
+    :raises ModpackError: if the mod tree is malformed (duplicate modID, a
+        folder that is both a mod and a modpack, etc.)
     """
     if not os.path.isdir(MODS_DIR):
         print("No mods directory found, skipping mod loading")
         return []
 
     # Discover mods: read all manifests first so load order can be determined
-    # before any imports.
+    # before any imports. This walks modpacks recursively and raises on a
+    # duplicate modID rather than letting a later entry silently win.
+    discovered, packs, warnings = discovery.discover_entries(MODS_DIR)
+    for warning in warnings:
+        print(f"\x1b[33m  {warning}\033[0m")
+    for pack_path in packs:
+        print(f"Modpack: {os.path.relpath(pack_path, MODS_DIR)}")
+
     manifests = {}
-    for mod_folder in os.listdir(MODS_DIR):
-        mod_path = os.path.join(MODS_DIR, mod_folder)
-        if not os.path.isdir(mod_path):
-            continue
-        manifest_path = os.path.join(mod_path, "manifest.json")
-        if not os.path.isfile(manifest_path):
-            print(f"\x1b[33mMod folder '{mod_folder}' has no manifest.json, skipping\033[0m")
-            continue
-        with open(manifest_path, "r") as f:
-            manifest = json.load(f)
+    for manifest, mod_path in discovered:
+        manifest = dict(manifest)  # don't mutate the shared discovery result
         manifest["_mod_path"] = mod_path  # stash path for later use
 
         # Disabled check: a mod can be turned off (not imported, not registered,
         # its client.js not streamed) while keeping its files intact, by setting
         # "enabled": false in its manifest.json. Default is enabled.
+        # (A disabled *modpack* never reaches here — discovery stops descending
+        # at it, so its whole branch is absent from `discovered`.)
         if not manifest.get("enabled", True):
-            print(f"\x1b[33mMod '{mod_folder}' is disabled in manifest, skipping\033[0m")
+            print(f"\x1b[33mMod '{os.path.basename(mod_path)}' is disabled in manifest, skipping\033[0m")
             continue
 
         try:

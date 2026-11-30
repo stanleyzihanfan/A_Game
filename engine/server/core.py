@@ -3,16 +3,45 @@ Core server module.
 
 Sets up the Flask HTTP/WebSocket server, manages client connections,
 runs the game tick loop, and coordinates mods via the WebSocket registry.
+
+The game server and the client asset server are ONE process. This module owns
+the Flask app and mounts the browser-facing routes (frontend page, static
+files, browser console log socket) from ``client/launcher.py`` on top of the
+game WebSocket. That removes the second app, the second port, and the
+cross-origin dance the two used to need.
+
+Two modes
+---------
+``start(mode=...)`` decides what this process is:
+
+- ``"host"`` — authoritative game server *and* asset host. Owns the tick loop,
+  accepts game WebSocket connections. Used for singleplayer and by
+  ``launch_server.py`` (a dedicated machine with no UI).
+- ``"client"`` — asset host only. Serves the browser page and the console log
+  socket, but does NOT start the tick loop. A multiplayer player connects to a
+  remote server, which streams its own mods over the game socket; this
+  process's mods are never run. Their *preload* scripts still apply, because a
+  preload script is local UI (the menu, the connect screen) and never comes
+  over the wire.
+
+The local mod backends are still imported in ``"client"`` mode, since mod
+loading is shared, but with no tick thread and no game socket route nothing
+they register can ever be dispatched.
 """
-import socket, threading, msgpack, traceback, os, mimetypes, time
+import socket, threading, msgpack, traceback, os, mimetypes, time, json
 from datetime import datetime
-from flask import Flask, Response
+from flask import Flask, Response, request
 from flask_cors import CORS
 from flask_sock import Sock
 from werkzeug.serving import make_server
 from .ws_registry import Registry
 from .game_state import GameState
-from .mod_loader import load_mods
+from .mod_loader import load_mods, ModpackError
+from . import discovery
+# The client asset server is a sibling top-level package (`client`), because the
+# engine root is what goes on sys.path — not the engine's parent — so a
+# package-relative "..client" import would climb above the top-level package.
+from client import launcher as client_assets
 
 # Resolve project root so file paths work regardless of launch location.
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +51,32 @@ app = Flask(__name__)
 CORS(app)
 wSocket = Sock(app)
 
+# -- Liveness (WebSocket ping/pong) --------------------------------------------
+# Without a ping, the server blocks in ws.receive() until the TCP transport
+# fails on its own, which never happens for a half-open socket (laptop lid
+# closed, cable pulled, process killed without a close frame). The player's
+# `online` flag and their slot in active_connections would then be held by a
+# connection nobody is on the other end of, and reconnecting with the same name
+# is rejected as "already online".
+#
+# With a ping interval, simple-websocket's reader thread sends a ping and, if
+# no pong arrives before the next interval, closes the connection itself. That
+# makes ws.receive() raise ConnectionClosed, so the socket handler's `finally`
+# block runs and the normal cleanup path marks the player offline.
+#
+# flask_sock reads these options from the app config, so this applies to every
+# WebSocket route it serves (/server and /clientlog).
+#
+# PING_INTERVAL is how often a ping is sent. A dead peer is therefore detected
+# after roughly one interval (the thread closes on the first missed pong), so
+# keep it well below a player's patience for reconnecting.
+PING_INTERVAL = float(os.environ.get("PROTEAN_PING_INTERVAL") or 15)
+# A client that never answers is dropped after this long, independent of pings.
+# This bounds how long a silent-but-not-yet-failed socket can hold a name.
+SOCKET_LIVENESS_TIMEOUT = float(os.environ.get("PROTEAN_SOCKET_TIMEOUT") or 45)
+
+app.config["SOCK_SERVER_OPTIONS"] = {"ping_interval": PING_INTERVAL}
+
 # -- Global state ------------------------------------------------------------
 tick_thread = None                    # main game tick thread (started in start())
 registry = Registry()                 # mod op handler registry
@@ -30,6 +85,32 @@ loaded_mods = []                      # loaded manifests -> which client.js to s
 active_connections = {}               # {playerName: {"socket": ws, "status": ...}}
 active_connections_lock = threading.Lock()
 flask_server = None                   # Flask/Werkzeug server (set in start())
+server_mode = "client"                # "host" or "client", set by start()
+local_port = None                     # port this process listens on (set by start())
+DEFAULT_TICK_RATE = 0.05              # seconds per game tick
+
+# -- Mod load status -----------------------------------------------------------
+# Discovery and loading happen before any browser connects, so the browser
+# never sees those failures on the page the way it sees a client-side error.
+# We record what went wrong and hand it to the page through a small endpoint
+# that the menu / connect-screen preloads read and display. Without this, a mod
+# that fails to load is only visible in the terminal that launched the process.
+load_report = {"errors": [], "warnings": [], "loaded": [], "packs": [], "mode": server_mode}
+
+
+def _record(message, kind="error"):
+    """Record a startup problem and echo it to the terminal.
+
+    :param message: Human-readable description
+    :param kind: "error" (something did not load) or "warning" (loaded, degraded)
+    """
+    if kind == "error":
+        print(f"\x1b[31m  {message}\033[0m")
+        load_report["errors"].append(message)
+    else:
+        print(f"\x1b[33m  {message}\033[0m")
+        load_report["warnings"].append(message)
+
 
 # -- Binary packaging functions ------------------------------------------------
 # The game protocol speaks msgpack over WebSocket. encode/decode wrap the
@@ -40,10 +121,26 @@ def encode(data):
 def decode(data):
     return msgpack.unpackb(data, raw=False)
 
-# -- Flask routes --------------------------------------------------------------
-@app.route("/")
-def index():
-    return Response("<html><body>Server is running.</body></html>", mimetype="text/html")
+# -- Client asset routes ------------------------------------------------------
+# Mount the browser-facing page, static files, and console log socket on this
+# same app, so one process serves both the page and the game socket.
+client_assets.attach(app, wSocket)
+
+
+@app.route("/mod_status")
+def mod_status():
+    """Return the startup mod load report as JSON, for the browser to display.
+
+    The menu and connect-screen preloads read this on load and render any
+    errors on screen, so a broken mod is visible to the player instead of only
+    in the terminal. It also reports the mode this process runs in, so the menu
+    can offer or hide the Singleplayer option accordingly ("client" mode is not
+    authoritative and cannot host).
+    """
+    report = dict(load_report)
+    report["mode"] = server_mode
+    return Response(json.dumps(report), mimetype="application/json")
+
 
 # -- WebSocket -----------------------------------------------------------------
 # The single game WebSocket endpoint. A new connection goes through a fixed
@@ -70,8 +167,102 @@ def _send_mod_scripts(ws):
     # Signal that all mod scripts have been sent
     ws.send(encode({"op": "mods_ready", "params": []}))
 
-@wSocket.route("/server")
+def _drop_connection(playerName, reason="stale"):
+    """Forcibly discard a connection record and mark the player offline.
+
+    Used by the takeover path and by the reaper. Closing is best-effort: the
+    socket may already be half-dead, so failures are ignored and the in-memory
+    bookkeeping is what actually matters.
+
+    This must clear `["core:players", <name>, "online"]` itself. The flag is
+    what connect_guard consults, and the reaper drops records for connections
+    whose handler thread may never resume — so relying on that thread's
+    `finally` block to clear it would leave the name permanently unusable.
+
+    Callers should already hold active_connections_lock.
+
+    :param playerName: Player whose connection is being dropped
+    :param reason: Short label for the log line
+    """
+    entry = active_connections.pop(playerName, None)
+    if entry is None:
+        return
+    print(f"\033[33mDropping {reason} connection for {playerName}\033[0m")
+    try:
+        entry["socket"].close(1001, f"Superseded ({reason})")
+    except Exception:
+        pass
+    # Mark offline: the open socket (if any) is gone, so a retry must be
+    # accepted rather than refused as "already online".
+    with game_state._lock:
+        game_state.set(["core:players", playerName, "online"], False, True)
+
+
+def _is_connection_stale(entry):
+    """Return True if a connection record looks abandoned.
+
+    A connection is considered stale when:
+      - its socket is already closed/disconnected, or
+      - it has not reported activity for longer than SOCKET_LIVENESS_TIMEOUT.
+
+    The second condition is what makes takeover possible even before the ping
+    machinery has noticed: `last_seen` is updated whenever the client sends
+    anything, and a live client sends its input every tick (20/s), so silence
+    for tens of seconds means nobody is there.
+
+    :param entry: A value from active_connections
+    :return: bool
+    """
+    sock = entry.get("socket")
+    if sock is None or not getattr(sock, "connected", True):
+        return True
+    last_seen = entry.get("last_seen") or 0
+    return (time.time() - last_seen) > SOCKET_LIVENESS_TIMEOUT
+
+
+def _reap_stale_connections():
+    """Drop every abandoned connection. Called from the tick loop.
+
+    Connections still in the handshake ("pre-connect"/"streaming") are left
+    alone: they legitimately may not have sent anything yet, and the ping
+    interval bounds them anyway.
+    """
+    now = time.time()
+    with active_connections_lock:
+        stale = [
+            name for name, entry in active_connections.items()
+            if entry.get("status") == "ready" and _is_connection_stale(entry)
+        ]
+        for name in stale:
+            _drop_connection(name, reason="timed out")
+        # Handshake-phase connections that never finished are also dropped,
+        # but only well past the timeout so a slow mod stream isn't cut off.
+        for name, entry in list(active_connections.items()):
+            if entry.get("status") != "ready":
+                started = entry.get("created_at") or now
+                if (now - started) > (SOCKET_LIVENESS_TIMEOUT * 2):
+                    _drop_connection(name, reason="handshake never finished")
+
+
+# The game socket handler. The route is mounted at import time (see the
+# wSocket.route call below) and NOT inside start()/switch_to_host(), because
+# Flask forbids registering routes after the app has handled its first request
+# -- and promotion to host happens inside a request handler.
+#
+# Authority is therefore decided per connection: in client mode this handler
+# closes the socket immediately with 1013 ("Try Again Later"). A client-mode
+# process is an asset host for a remote server; it must not run a game.
 def server(ws):
+    if server_mode != "host":
+        # Not authoritative: refuse rather than silently half-accept a
+        # connection, which would leave the client waiting on a handshake that
+        # will never complete.
+        try:
+            ws.close(1013, "This process is not hosting a game")
+        except Exception:
+            pass
+        return
+
     # playerName is referenced by the cleanup in `finally`; initialize up front
     # so a connection that aborts during the handshake doesn't raise a NameError.
     playerName = None
@@ -95,7 +286,26 @@ def server(ws):
         # -- Handshake step 2: register connection, run connect-guard --------
         playerName = data["playerName"]
         with active_connections_lock:
-            active_connections[playerName] = {"socket": ws, "status": "pre-connect"}
+            # -- Takeover of a dead connection ---------------------------------
+            # A name can already have a record: the previous session's socket
+            # may be gone without the server having noticed yet (no close frame
+            # ever arrived). Refusing outright would lock the player out of
+            # their own name right when they retry after a drop, so an
+            # abandoned record is discarded and the new connection takes over.
+            # A record that still looks alive is left for the connect-guard to
+            # judge, so genuinely simultaneous logins are still rejected.
+            existing = active_connections.get(playerName)
+            if existing is not None and _is_connection_stale(existing):
+                # _drop_connection also marks the player offline, which is what
+                # lets connect_guard accept this retry instead of reporting
+                # "already online".
+                _drop_connection(playerName, reason="stale")
+            active_connections[playerName] = {
+                "socket": ws,
+                "status": "pre-connect",
+                "created_at": time.time(),
+                "last_seen": time.time(),
+            }
         print(f"Client {playerName} connected.")
         # Connection-acceptance logic lives in the connect_guard mod. Core owns
         # the socket lifecycle: it sets up a request context, dispatches
@@ -158,6 +368,12 @@ def server(ws):
             if data is None:
                 break
             data = decode(data)
+            # Liveness: a live client sends input every tick, so this timestamp
+            # is what lets _is_connection_stale() recognise an abandoned socket.
+            with active_connections_lock:
+                entry = active_connections.get(playerName)
+                if entry is not None:
+                    entry["last_seen"] = time.time()
             with game_state._lock:
                 game_state.get(["core:client_receive_buffer"], False, False).append({"playerName": playerName, "data": data["params"]})
     finally:
@@ -172,10 +388,25 @@ def server(ws):
         # active_connections, so there is nothing to remove or mark offline.
         if playerName is not None:
             with active_connections_lock:
-                active_connections.pop(playerName, None)
-            with game_state._lock:
-                game_state.set(["core:players", playerName, "online"], False, True)
+                # Only remove the record if it is still OURS. If this connection
+                # was already superseded by a takeover, the name now belongs to
+                # a newer socket, and popping it here would drop the live
+                # session's registration.
+                entry = active_connections.get(playerName)
+                still_ours = entry is not None and entry.get("socket") is ws
+                if still_ours:
+                    active_connections.pop(playerName, None)
+            if still_ours:
+                with game_state._lock:
+                    game_state.set(["core:players", playerName, "online"], False, True)
             print(f"Client {playerName} disconnected.")
+
+# The game socket route is registered exactly once, here, at import time.
+# It is mounted regardless of mode -- `server()` itself refuses connections
+# unless this process is authoritative -- because Flask cannot accept new routes
+# after the first request, and promotion to host happens during a request.
+wSocket.route("/server")(server)
+
 
 def find_port(start=5000):
     """Find the first open port at or after `start`."""
@@ -192,8 +423,27 @@ def find_port(start=5000):
 # -- Game tick loop ------------------------------------------------------------
 # Fixed-timestep loop: (1) dispatch tick handlers, (2) broadcast global data,
 # (3) compute per-client display data, then (4) clear the receive buffer.
-def start_tick(interval):
+#
+# The step size is read from ["core:tickRate"] every tick rather than being
+# fixed at start-up, so a mod can change the tick rate at runtime. A rate of
+# 0 (or negative) means PAUSED: the tick handler step is skipped entirely.
+#
+# Two details make pause safe rather than a hang:
+#   - the "while deltaTick >= interval" condition must never be evaluated with
+#     interval <= 0, because "deltaTick -= 0" would never terminate. The loop
+#     breaks out to the paused branch instead.
+#   - deltaTick is zeroed while paused, otherwise time keeps accumulating and
+#     unpausing would fire one enormous catch-up burst of ticks.
+#
+# Display data (step 3) still runs while paused, so a paused client keeps
+# receiving frames and its camera stays live. Only world evolution stops.
+PAUSED = False  # last observed pause state, for the one-time log message
+
+def start_tick(interval=DEFAULT_TICK_RATE):
+    global PAUSED
     print("Started game...")
+    # Seed the runtime tick rate so mods can read it before writing it.
+    game_state.set(["core:tickRate"], interval, True)
     lastTime = datetime.now()
     deltaTick = 0
     # Initialize core communication game-state fields
@@ -206,70 +456,300 @@ def start_tick(interval):
         deltaSec = min(delta.total_seconds(), 0.05)
         deltaTick += deltaSec
         lastTime = datetime.now()
-        while deltaTick >= interval:
+
+        # Read the live tick rate. A mod pausing the game sets this to 0.
+        rate = game_state.get(["core:tickRate"], interval)
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            rate = interval
+        isPaused = rate <= 0
+
+        if isPaused != PAUSED:
+            PAUSED = isPaused
+            print("\033[33mGame paused (tickRate 0)\033[0m" if isPaused else "\033[33mGame resumed\033[0m")
+
+        if isPaused:
+            # Drop accumulated time so resume doesn't burst, and keep serving
+            # per-client display data so clients don't freeze on a stale frame.
+            deltaTick = 0
+            # -- Paused delivery step ------------------------------------------
+            # The WORLD is frozen, but clients keep producing input every client
+            # tick. If we never read it, there is no way to ask the server to
+            # unpause (the request itself lives in that input), and the game
+            # would be frozen forever. So while paused we still dispatch the
+            # tick hook exactly once per loop iteration, which lets mods that
+            # service input (e.g. pause_menu) run, then we drop the buffer as
+            # usual. Mods that MUTATE the world should check the pause state
+            # themselves; the engine's contract is only that no fixed-rate
+            # simulation steps occur while paused.
             try:
-                game_state.set(["core:tickRate"], interval)
+                with game_state._lock:
+                    registry.dispatch("core:tick", game_state)
+                with game_state._lock:
+                    toSync = game_state.get(["core:global_broadcast"])
+                    for i in toSync:
+                        _broadcast(encode({"op": "core:sync_with_client", "data": i}))
+                    game_state.set(["core:global_broadcast"], [])
+                game_state.set(["core:client_receive_buffer"], [])
+            except Exception as e:
+                if "Handled" not in getattr(e, "__notes__", []):
+                    traceback.print_exc()
+            _reap_stale_connections()
+            _send_display_updates()
+            time.sleep(0.05)
+            continue
+
+        while deltaTick >= rate:
+            step = rate  # the step this iteration actually advances by
+            try:
+                # NOTE: do NOT re-write core:tickRate here. This is the catch-up
+                # loop for a single outer iteration, and `rate` is the value read
+                # BEFORE dispatch. Writing it back every iteration would stomp a
+                # rate change made by a mod during dispatch (e.g. pause_menu
+                # setting 0) back to the old value, so pause would never stick.
+                # The live rate is read at the top of the outer loop instead.
 
                 # -- Step 1: dispatch tick handlers (mod world/state logic) ----
                 with game_state._lock:
                     registry.dispatch("core:tick", game_state)
 
+                # A mod may have changed the tick rate (e.g. paused the game).
+                # Re-read it so the loop condition and the paused branch use the
+                # new value rather than the stale one.
+                try:
+                    rate = float(game_state.get(["core:tickRate"], rate))
+                except (TypeError, ValueError):
+                    pass
+                pausedMidTick = rate <= 0
+
                 # -- Step 2: send global broadcast data to every client -------
+                # Still flushed when pausing: the broadcast may be what tells
+                # clients the game just paused.
                 with game_state._lock:
                     toSync = game_state.get(["core:global_broadcast"])
                     for i in toSync:
-                        with active_connections_lock:
-                            for connection in active_connections.values():
-                                if connection["status"] == "ready":
-                                    connection["socket"].send(encode({"op": "core:sync_with_client", "data": i}))
+                        _broadcast(encode({"op": "core:sync_with_client", "data": i}))
                     game_state.set(["core:global_broadcast"], [])
 
                 # -- Step 3: send client-specific data to each client ---------
-                with active_connections_lock:
-                    with game_state._lock:
-                        for player, connection in active_connections.items():
-                            if connection["status"] == "ready":
-                                game_state.set(["core:per_client_sync"], {"player": player, "data": {}})
-                                registry.dispatch("core:calculate_client_display", game_state)
-                                connection["socket"].send(encode({"op": "core:sync_with_client", "data": game_state.get(["core:per_client_sync", "data"])}))
+                _send_display_updates()
+
+                # -- Step 3b: drop connections nobody is on the other end of --
+                _reap_stale_connections()
 
                 # -- Step 4: clear the receive buffer for the next tick --------
                 game_state.set(["core:client_receive_buffer"], [])
+
+                if pausedMidTick:
+                    # Leave the catch-up loop; the outer loop takes the paused
+                    # branch on its next iteration. Accumulated time is dropped
+                    # so resuming does not burst.
+                    deltaTick = 0
+                    break
             except Exception as e:
-                if "Handled" not in e.__notes__:
+                if "Handled" not in getattr(e, "__notes__", []):
                     traceback.print_exc()
                 input("Please press enter to continue execution:")
-            deltaTick -= interval
+            deltaTick -= step
 
-# Tick thread is created at module scope so it exists before start() runs, then
-# started once (and only once) inside start().
-tick_thread = threading.Thread(target=start_tick, args=(0.05,), daemon=True)
 
-def start():
-    """Server startup: load mods, find a free port, launch Flask, start the tick thread."""
-    global flask_server, loaded_mods
-    loaded_mods = load_mods(registry, game_state)
+def _safe_send(connection, payload, playerName=None):
+    """Send to one connection, tolerating an already-dead socket.
+
+    A connection can die between the moment the tick loop picks it up and the
+    moment it writes (a half-open socket, a peer that vanished). Letting that
+    raise would abort the whole tick for every other player, so a failed write
+    just drops the connection instead. Its own handler thread still runs its
+    `finally` cleanup for the bookkeeping.
+
+    :param connection: An active_connections entry
+    :param payload: Already-encoded message bytes
+    :return: True if the send succeeded
+    """
+    sock = connection.get("socket")
+    if sock is None:
+        return False
+    try:
+        sock.send(payload)
+        return True
+    except Exception as e:
+        print(f"\033[33mSend to {playerName or '?'} failed ({e}); dropping connection\033[0m")
+        try:
+            sock.close()
+        except Exception:
+            pass
+        return False
+
+
+def _broadcast(payload):
+    """Send an already-encoded message to every ready client.
+
+    :param payload: Already-encoded message bytes
+    """
+    with active_connections_lock:
+        targets = [(name, entry) for name, entry in active_connections.items()
+                   if entry.get("status") == "ready"]
+    for name, entry in targets:
+        _safe_send(entry, payload, name)
+
+
+def _send_display_updates():
+    """Send each ready client its per-tick display payload (tick step 3).
+
+    Factored out because it runs both in the normal tick and while the game is
+    paused — display data is how the camera stays live.
+    """
+    with active_connections_lock:
+        players = [name for name, entry in active_connections.items()
+                   if entry.get("status") == "ready"]
+    for player in players:
+        with game_state._lock:
+            game_state.set(["core:per_client_sync"], {"player": player, "data": {}})
+            registry.dispatch("core:calculate_client_display", game_state)
+            payload = encode({"op": "core:sync_with_client",
+                              "data": game_state.get(["core:per_client_sync", "data"])})
+        with active_connections_lock:
+            entry = active_connections.get(player)
+        if entry is not None:
+            _safe_send(entry, payload, player)
+
+# The tick thread is created inside start(), and only in host mode. In client
+# mode this process is an asset host for a remote server: it must not tick, and
+# a module-scope thread would start ticking the moment the module is imported.
+tick_thread = None
+
+def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
+    """Server startup: load mods, find a free port, launch Flask, and (host only)
+    start the tick thread.
+
+    :param mode: "host" to be the authoritative game server *and* asset host,
+        or "client" to be an asset host for a remote server (no tick loop).
+        A client-mode process refuses game connections (see server()), since it
+        is not authoritative — the browser connects to the remote server.
+    :param port: Exact port to listen on. Raises OSError if already in use.
+        Takes precedence over `port_start`.
+    :param port_start: First port to try when `port` is None; the search walks
+        upward until it finds a free one.
+    :param host: Interface to bind. Defaults to "0.0.0.0" (all interfaces, i.e.
+        reachable from the LAN). Pass "127.0.0.1" to bind loopback only.
+    :return: The port the merged HTTP/WebSocket server is listening on
+    """
+    global flask_server, loaded_mods, server_mode, tick_thread
+    if mode not in ("host", "client"):
+        raise ValueError(f"Unknown server mode {mode!r}; expected 'host' or 'client'")
+    server_mode = mode
+    load_report["mode"] = mode
+
+    # -- Discover mods -------------------------------------------------------
+    # discovery is fatal on a malformed tree (duplicate modID etc). In host mode
+    # that must stop start-up: running with a silently different mod set than
+    # the author wrote is worse than not starting. In client mode this
+    # process's mods are never run anyway, so the error is reported to the
+    # browser and the asset server still comes up (preloads/menus still work).
+    try:
+        loaded_mods = load_mods(registry, game_state)
+    except ModpackError as e:
+        if mode == "host":
+            raise
+        _record(f"Mod tree error (client mode, mods not run): {e}")
+        loaded_mods = []
+
+    load_report["loaded"] = [
+        f"{m.get('name', m['modID'])} v{m.get('version', '?')}" for m in loaded_mods
+    ]
+
     # -- Post-load hook ----------------------------------------------------------
     # Fires once, immediately after every mod has been registered, so mods can
     # initialize their server-side gamestate before the server accepts
     # connections. Handlers are invoked inside their own namespace. A failing
     # handler is logged but doesn't stop the server from starting.
-    try:
-        with game_state._lock:
-            registry.dispatch("core:on_mods_loaded", game_state)
-    except Exception as e:
-        if "Handled" not in getattr(e, "__notes__", []):
-            traceback.print_exc()
-        print("\033[33m  A mod's 'core:on_mods_loaded' handler failed; continuing startup\033[0m")
-    port = find_port()
+    if loaded_mods:
+        try:
+            with game_state._lock:
+                registry.dispatch("core:on_mods_loaded", game_state)
+        except Exception as e:
+            if "Handled" not in getattr(e, "__notes__", []):
+                traceback.print_exc()
+            _record("A mod's 'core:on_mods_loaded' handler failed; continuing startup", "warning")
+
+    # -- Only a host accepts game connections --------------------------------
+    # The route itself is mounted once at import (see the module-level mount
+    # below); authority is decided per connection by server_mode, because Flask
+    # forbids adding routes after the first request.
+    if mode == "host":
+        print("Host mode: serving game socket at /server and browser assets")
+    else:
+        print("Client mode: serving browser assets only (connect to a remote server)")
+
+    # An explicit port is used as-is (failing loudly if taken, rather than
+    # silently listening somewhere the user did not ask for). Otherwise the
+    # search starts at `port_start` and walks upward.
+    if port is not None:
+        print(f"Using requested port {port}")
+    else:
+        port = find_port(port_start)
     print(f"Port {port} open, launching server")
-    flask_server = make_server("0.0.0.0", port, app, threaded=True)
+    flask_server = make_server(host, port, app, threaded=True)
     t = threading.Thread(target=flask_server.serve_forever, daemon=True)
     t.start()
-    print(f"Flask running on port {port}")
-    tick_thread.start()
-    print("Started ticking thread")
+    if host in ("0.0.0.0", "::", ""):
+        print(f"Server running on {host}:{port} (all interfaces — reachable from the LAN)")
+    else:
+        print(f"Server running on {host}:{port} (local only)")
+
+    if mode == "host":
+        tick_thread = threading.Thread(target=start_tick, args=(DEFAULT_TICK_RATE,), daemon=True)
+        tick_thread.start()
+        print("Started ticking thread")
+    # Publish authority once, before any client can connect, so mods can gate
+    # host-only behaviour (e.g. singleplayer pause) on ["core:isHost"].
+    game_state.set(["core:isHost"], mode == "host", True)
     return port
+
+def switch_to_host():
+    """Promote an already-running client-mode process into host mode.
+
+    This is what the Singleplayer menu option asks for. It is only wired up by
+    the interactive launcher (``engine/launch_client.py``), behind a launch
+    token, because it turns a passive asset server into an authoritative game
+    server.
+
+    The Flask/Werkzeug server is already running and serving ``/``, the static
+    catch-all and ``/clientlog``. Promoting means adding exactly two things:
+    the game socket route and the tick thread. Everything else — the port, the
+    mod registry, the already-loaded mods — is reused, so the browser simply
+    connects to ``/server`` on the host it is already talking to.
+
+    Safe to call twice: the second call is a no-op.
+
+    :return: True if this call performed the switch, False if already a host
+    """
+    global server_mode, tick_thread
+    if server_mode == "host":
+        return False
+
+    server_mode = "host"
+    load_report["mode"] = "host"
+    # Publish authority so host-only mod behaviour (singleplayer pause) engages
+    # immediately on promotion.
+    game_state.set(["core:isHost"], True, True)
+
+    # Mount the game socket. No route registration happens here: Flask refuses
+    # to add routes once the app has handled a request, and switch_to_host()
+    # runs inside one (the browser's PUT /local_host). The /server route is
+    # mounted at import time and decides authority per connection, so promotion
+    # is just flipping the mode and starting the tick thread.
+    print("Host mode: game socket now accepting connections at /server")
+
+    # Start ticking. The tick thread is created here, not at import, so a
+    # process that never becomes a host never ticks.
+    if tick_thread is None or not tick_thread.is_alive():
+        tick_thread = threading.Thread(target=start_tick, args=(DEFAULT_TICK_RATE,), daemon=True)
+        tick_thread.start()
+        print("Started ticking thread")
+    return True
+
 
 # -- Graceful shutdown ---------------------------------------------------------
 def shutdown():
@@ -280,5 +760,6 @@ def shutdown():
                 ws["socket"].close()
             except Exception:
                 pass
+    client_assets.shutdown()
     if flask_server:
         flask_server.shutdown()

@@ -3,18 +3,24 @@ Client asset server.
 
 Serves the HTML frontend, static files (JS, CSS), and provides a separate
 WebSocket endpoint (/clientlog) for catching browser console output.
-"""
-import socket, os, re, threading, mimetypes, json, msgpack
-from flask import Flask, Response, jsonify
-from flask_cors import CORS
-from flask_sock import Sock
-from werkzeug.serving import make_server
 
-# -- Flask app & global state ----------------------------------------------------
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # project root
-app = Flask(__name__)
-CORS(app)
-wSocket = Sock(app)
+Since the asset server and the game server were merged into one process
+(server/core.py mounts these routes on the same Flask app), this module is now
+a set of attachable helpers rather than a standalone Flask application. The
+standalone entry point is still ``engine/launch_client.py``, which runs the
+merged server in *client* mode: it serves these assets and does not accept game
+connections of its own.
+"""
+import socket, os, re, threading, mimetypes
+from flask import Response
+
+# The mod discovery walk is owned by the server package (it is the same walk
+# the server loader uses, so preloads inside modpacks are found identically).
+# Imported as a sibling top-level package: the engine root is on sys.path.
+from server import discovery
+
+# -- Paths & global state --------------------------------------------------------
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # engine root
 
 # The mods directory the hosting game points at (PROTEAN_MODS_DIR). The client
 # asset server reads mod manifests from here to discover any mod "preload"
@@ -22,17 +28,16 @@ wSocket = Sock(app)
 # bootstrap scripts run — e.g. a mod that owns the pre-connection screen.
 MODS_DIR = os.environ.get("PROTEAN_MODS_DIR") or os.path.join(BASE_DIR, "mods")
 
-flask_server = None
-
 # Track active log-socket connections for clean shutdown
 active_log_connections = set()
 active_log_connections_lock = threading.Lock()
 
 def decode(data):
+    import msgpack
     return msgpack.unpackb(data, raw=False)
 
 # -- Routes: frontend page & static assets ---------------------------------------
-# Serves the HTML page at "/" and every other file under the project root
+# Serves the HTML page at "/" and every other file under the engine root
 # (e.g. client/scripts/*.js, client/styles.css) via the catch-all route.
 #
 # To keep mod-served frontend files (like a connect screen) reachable, the
@@ -41,29 +46,21 @@ def decode(data):
 # own assets by a normal relative URL.
 
 def _find_mod_preload_scripts():
-    """Return the list of mod preload script files to inject into the page.
+    """Return the list of preload script files to inject into the page.
 
-    Scans MODS_DIR for mod manifests declaring a "client_preload_js" field and
-    resolves each to an absolute file path. These scripts are injected into the
-    frontend page (as <script> tags) so they run BEFORE the bootstrap scripts.
+    Uses the shared recursive mod/modpack discovery (server/discovery.py) so a
+    preload script living inside a modpack is found exactly like a loose one.
+    Modpack manifests themselves are containers and never contribute scripts.
 
     :return: list of absolute file paths
     """
     scripts = []
     if not os.path.isdir(MODS_DIR):
         return scripts
-    for mod_folder in sorted(os.listdir(MODS_DIR)):
-        mod_path = os.path.join(MODS_DIR, mod_folder)
-        if not os.path.isdir(mod_path):
-            continue
-        manifest_path = os.path.join(mod_path, "manifest.json")
-        if not os.path.isfile(manifest_path):
-            continue
-        try:
-            with open(manifest_path, "r") as f:
-                manifest = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            continue
+    discovered, _packs, warnings = discovery.discover_entries(MODS_DIR)
+    for warning in warnings:
+        print(f"\x1b[33m  {warning}\033[0m")
+    for manifest, mod_path in discovered:
         # Respect the same disabled flag the server mod loader uses.
         if not manifest.get("enabled", True):
             continue
@@ -96,7 +93,9 @@ def _inject_preload_scripts(html):
     tags = []
     for path in scripts:
         # Path relative to MODS_DIR, e.g. "connect_screen/client_preload.js".
-        rel = os.path.relpath(path, MODS_DIR)
+        # A preload inside a modpack resolves to "pack/nested_mod/preload.js"
+        # and the catch-all route serves that relative path from MODS_DIR.
+        rel = os.path.relpath(path, MODS_DIR).replace(os.sep, "/")
         tags.append(f'<script src="{rel}"></script>')
     block = "\n".join(tags)
     # Insert right after the <body> opening tag so preload scripts run before
@@ -108,13 +107,14 @@ def _inject_preload_scripts(html):
     return html.replace(marker, marker + "\n" + block, 1)
 
 
-@app.route("/")
 def index():
+    """Serve the frontend page with mod preload scripts injected."""
     with open(os.path.join(BASE_DIR, "client/frontend.html"), "r") as f:
         return Response(_inject_preload_scripts(f.read()), mimetype="text/html")
 
-@app.route("/<path:filename>")
+
 def static_file(filename):
+    """Serve an engine file, falling back to the mods directory."""
     # First check the engine's own files, then fall back to the mods directory.
     filepath = os.path.join(BASE_DIR, filename)
     if not os.path.isfile(filepath):
@@ -136,10 +136,10 @@ def static_file(filename):
     with open(filepath, "r") as f:
         return Response(f.read(), mimetype=mimetype)
 
-# -- Routes: client log WebSocket -------------------------------------------------
+
+# -- Route: client log WebSocket -------------------------------------------------
 # Separate endpoint from the game server's WebSocket; the browser posts its
 # console logs here so they appear in the terminal that launched this server.
-@wSocket.route("/clientlog")
 def clientlog(ws):
     """Receive browser console/warn/error + onerror/onunhandledrejection and print
     them to the terminal that launched this client asset server. Independent of the
@@ -170,6 +170,30 @@ def clientlog(ws):
         with active_log_connections_lock:
             active_log_connections.discard(ws)
 
+
+def attach(app, wSocket):
+    """Mount the asset-server routes onto a Flask app and its Sock instance.
+
+    Used by the merged server (`server/core.py`) so one process serves both the
+    browser assets and the game WebSocket. The routes registered here are:
+
+      - ``GET /``                -> the frontend page, preloads injected
+      - ``GET /<path:filename>`` -> engine files, then mods directory
+      - ``WS  /clientlog``       -> browser console relay
+
+    The catch-all HTTP rule is registered last on purpose. Flask's URL map sorts
+    by specificity, so the game server's own WebSocket routes (``/server``) and
+    any explicit rules still win over ``/<path:filename>`` regardless, but
+    registering it last keeps that intent readable in the boot order.
+
+    :param app: The Flask application to add HTTP routes to
+    :param wSocket: The flask_sock Sock instance bound to `app`
+    """
+    app.add_url_rule("/", "client_index", index)
+    app.add_url_rule("/<path:filename>", "client_static", static_file)
+    wSocket.route("/clientlog")(clientlog)
+
+
 # -- Port finder -----------------------------------------------------------------
 # Shared helper: find a free TCP port, incrementing until one is open.
 def find_port(start=8000):
@@ -184,25 +208,12 @@ def find_port(start=8000):
                 print(f"Port {port} already in use, trying {port+1} next")
                 port += 1
 
-# -- Server lifecycle -------------------------------------------------------------
-# start() runs the Flask server on a background thread; shutdown() closes any
-# open log sockets and stops Flask.
-def start():
-    global flask_server
-    port = find_port()
-    print(f"Port {port} open, launching client asset server")
-    flask_server = make_server("0.0.0.0", port, app, threaded=True)
-    t = threading.Thread(target=flask_server.serve_forever, daemon=True)
-    t.start()
-    print(f"Client assets served on port {port}")
-    return port
 
 def shutdown():
+    """Close any open browser log sockets."""
     with active_log_connections_lock:
         for ws in active_log_connections:
             try:
                 ws.close()
             except Exception:
                 pass
-    if flask_server:
-        flask_server.shutdown()
