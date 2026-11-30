@@ -39,15 +39,21 @@ Open the URL it prints. The main menu offers:
   screen. If the connection later drops, you are returned to that screen with a
   notice explaining why.
 
-**To host for others** (a dedicated machine, no menu):
+**To host for others** (a dedicated machine, no UI):
 
 ```bash
-python3 launch_server.py
+python3 launch_server.py --lan
 ```
 
-This is locked to host mode. Players point their client at
-`http://<this-machine>:<port>/`, which serves the page *and* accepts the game
-connection. Press `Esc` in game for the pause menu (singleplayer only) and
+This is locked to host mode and serves **only the game socket** — no browser
+page, no assets. It prints one line:
+
+```
+  Game server: ws://192.168.1.42:5000/server
+```
+
+Players run their own `launch_client.py`, choose **Multiplayer**, and paste that
+link. Press `Esc` in game for the pause menu (when hosting locally) and
 return-to-menu.
 
 ### Options

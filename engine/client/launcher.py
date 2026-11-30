@@ -186,12 +186,51 @@ def attach(app, wSocket):
     any explicit rules still win over ``/<path:filename>`` regardless, but
     registering it last keeps that intent readable in the boot order.
 
+    A dedicated server (``launch_server.py``) mounts only the game socket and
+    calls :func:`attach_game_only` instead, so no page is served.
+
     :param app: The Flask application to add HTTP routes to
     :param wSocket: The flask_sock Sock instance bound to `app`
     """
+    # Idempotent: the merged server mounts from start(), which a notebook may
+    # call more than once. Flask raises on a duplicate endpoint name, so guard.
+    if "client_index" in app.view_functions:
+        return
     app.add_url_rule("/", "client_index", index)
     app.add_url_rule("/<path:filename>", "client_static", static_file)
     wSocket.route("/clientlog")(clientlog)
+
+
+def attach_game_only(app):
+    """Mount only the game-socket pointer page on a headless host app.
+
+    A dedicated server (``launch_server.py``) serves the game WebSocket and
+    nothing else: no frontend page, no static files, no mod preloads, no console
+    relay. Every one of those is local UI, and the launcher environment is not
+    the player's. Players run their own ``launch_client.py``.
+
+    ``GET /`` still answers, with the one fact a person needs if they land here
+    by pasting the server URL into a browser by mistake: this is a game socket,
+    not a page. Returning a 404 instead would be indistinguishable from a
+    broken/mistyped address.
+
+    :param app: The Flask application to add the pointer route to
+    """
+
+    @app.route("/")
+    def game_only_root():
+        from flask import request
+        ws_hint = f"ws://{request.host}/server"
+        body = (
+            "This is a dedicated game server.\n"
+            "\n"
+            "It serves the game WebSocket only -- no browser page.\n"
+            f"Game socket: {ws_hint}\n"
+            "\n"
+            "To play, run launch_client.py on your own machine, choose\n"
+            "Multiplayer, and paste the game-socket link above.\n"
+        )
+        return Response(body, mimetype="text/plain")
 
 
 # -- Port finder -----------------------------------------------------------------

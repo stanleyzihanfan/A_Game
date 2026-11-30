@@ -18,7 +18,7 @@ The engine's ``server`` package is resolved from the engine root (the folder
 containing this script), so this launcher works both from the engine repo root
 and from a game that embeds the engine under an ``engine/`` subfolder.
 """
-import argparse, socket, subprocess, threading, traceback, shutil, os, sys
+import argparse, socket, subprocess, threading, traceback, shutil, os, sys, re
 
 # Make sure the engine root is on sys.path so `import server` resolves whether
 # this file is run from the engine repo root or from a game that embeds the
@@ -63,6 +63,23 @@ def find_lan_ip():
         sock.close()
 
 
+def _print_link(link):
+    """Print the one link a dedicated server exists to hand out.
+
+    Deliberately the only output besides the server's own log lines: this host
+    serves no browser page, so the game-socket link IS the deliverable. Players
+    paste it into their own client's Multiplayer screen.
+
+    :param link: The ws:// or wss:// game-socket URL
+    """
+    print()
+    print(f"  Game server: {link}")
+    print()
+    print("  Share that link. Players run launch_client.py, choose Multiplayer,")
+    print("  and paste it. This host serves no browser page.")
+    print()
+
+
 def main(argv=None):
     """Entry point. Returns an exit code."""
     parser = argparse.ArgumentParser()
@@ -88,8 +105,10 @@ def main(argv=None):
     tunnelProc = None
     try:
         # Locked to host mode: a dedicated server has no menu and must never be
-        # demoted to a client-only asset host.
-        port = core.start(mode="host", port=args.port, host=host)
+        # demoted to a client-only asset host. serve_assets=False makes it
+        # headless: the game socket is the whole product, so no browser page,
+        # static files, mod preloads, console relay or /mod_status are mounted.
+        port = core.start(mode="host", port=args.port, host=host, serve_assets=False)
 
         # -- Tunnel (optional) -----------------------------------------------------
         # Only started when --tunnel is passed (e.g. for public multiplayer).
@@ -103,17 +122,23 @@ def main(argv=None):
                 stderr=subprocess.STDOUT,  # merge stderr into stdout so one loop sees everything
             )
             print("Starting tunnel, waiting for URL...")
+            # cloudflared's quick-tunnel banner prints the public URL. Surface it
+            # as the game socket link and keep the raw banner quiet, so the one
+            # line a host has to copy is unambiguous.
             for line in tunnelProc.stdout:  # type: ignore
                 text = line.decode("utf-8", errors="replace").strip()
-                if text:
+                if not text:
+                    continue
+                match = re.search(r"https://[-\w.]+\.trycloudflare\.com", text)
+                if match:
+                    _print_link(f"wss://{match.group(0)[len('https://'):]}/server")
+                else:
                     print(text)
         else:
-            public_host = "localhost" if host == "127.0.0.1" else find_lan_ip()
-            print(f"Server running at http://localhost:{port}")
-            print(f"  Browser UI:  http://localhost:{port}/")
-            print(f"  Game socket: ws://localhost:{port}/server")
-            if public_host and public_host != "localhost":
-                print(f"  LAN (others connect here): http://{public_host}:{port}/")
+            # One link, and nothing about a browser UI: a dedicated server serves
+            # the game socket only. Players run launch_client.py and paste this.
+            address = "localhost" if host == "127.0.0.1" else (find_lan_ip() or "localhost")
+            _print_link(f"ws://{address}:{port}/server")
             # Block forever so the server stays alive
             threading.Event().wait()
 

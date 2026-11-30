@@ -1,12 +1,13 @@
 # Launcher CLI Reference
 
-The engine has two entry points. Both serve the browser page, mods and static
-assets; they differ in who owns the game socket.
+The engine has two entry points. `launch_client.py` serves the browser page,
+mods and static assets; `launch_server.py` is a headless host that serves the
+game socket only. They differ in who owns the game socket.
 
-| Launcher | Default mode | Default port search |
-|---|---|---|
-| `launch_server.py` | Locked to **host** (authoritative server + asset host, no menu) | upward from **5000** |
-| `launch_client.py` | **menu** — starts as an asset host, the browser menu can promote it to host | upward from **8000** |
+| Launcher | Default mode | Serves browser page | Default port search |
+|---|---|---|---|
+| `launch_server.py` | Locked to **host** (authoritative server, headless) | **no** — game socket only | upward from **5000** |
+| `launch_client.py` | **menu** — one instance per player, chosen in the browser | yes | upward from **8000** |
 
 Run either with `-h`/`--help` to print the same information from the shell.
 
@@ -26,6 +27,23 @@ python3 launch_server.py --port 5000      # pin the port
 python3 launch_server.py --tunnel         # public access via cloudflared
 python3 launch_server.py --host 0.0.0.0   # same as --lan, spelled differently
 ```
+
+### Headless: the game socket is the whole product
+
+`launch_server.py` mounts **only** the game WebSocket. There is no frontend
+page, no static files, no mod preloads, no `/clientlog` relay and no
+`/mod_status` — all of those are local UI, and the launcher environment is not
+the player's. `GET /` answers with a plain-text note saying this is a game
+socket, so a mistyped URL is distinguishable from a dead server.
+
+The launcher's only job is to print the link to share:
+
+```
+  Game server: ws://192.168.1.42:5000/server
+```
+
+Players **run their own `launch_client.py`**, choose Multiplayer, and paste that
+link.
 
 ### Reaching the server from another machine (LAN)
 

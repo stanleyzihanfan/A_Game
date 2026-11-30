@@ -122,24 +122,72 @@ def decode(data):
     return msgpack.unpackb(data, raw=False)
 
 # -- Client asset routes ------------------------------------------------------
-# Mount the browser-facing page, static files, and console log socket on this
-# same app, so one process serves both the page and the game socket.
-client_assets.attach(app, wSocket)
+# The browser-facing page, static files, and console log socket live on the
+# same app as the game socket, so one process serves both. A dedicated server
+# opts out (see start(serve_assets=...)) and gets only a pointer route.
+#
+# Factored into functions because there is more than one app now: the engine's
+# own module-level app, plus one app per game session created by the launcher
+# (see server/instances.py). Every app mounts the same routes through these.
+#
+# Mounting happens in start(), NOT here at import. Flask refuses new routes once
+# an app has served a request, and start() runs long before that -- so deferring
+# is safe, and it is what lets a headless host choose to mount nothing at all.
+_routes_mounted = False
 
 
-@app.route("/mod_status")
-def mod_status():
-    """Return the startup mod load report as JSON, for the browser to display.
+def _attach_asset_routes(app, sock):
+    """Mount the browser-facing routes on `app`.
+
+    :param app: Flask app to attach to
+    :param sock: flask_sock Sock bound to `app`, used for the console relay
+    """
+    client_assets.attach(app, sock)
+
+
+def _attach_game_only_routes(app):
+    """Mount only the game-socket pointer on `app` (dedicated-server mode)."""
+    client_assets.attach_game_only(app)
+
+
+def make_mod_status_route(app, mode_getter):
+    """Attach the mod-load-report endpoint to `app`.
 
     The menu and connect-screen preloads read this on load and render any
     errors on screen, so a broken mod is visible to the player instead of only
     in the terminal. It also reports the mode this process runs in, so the menu
-    can offer or hide the Singleplayer option accordingly ("client" mode is not
-    authoritative and cannot host).
+    can offer or hide options accordingly.
+
+    :param app: Flask app to attach to
+    :param mode_getter: Zero-arg callable returning the current mode string
     """
-    report = dict(load_report)
-    report["mode"] = server_mode
-    return Response(json.dumps(report), mimetype="application/json")
+    @app.route("/mod_status")
+    def mod_status():
+        report = dict(load_report)
+        report["mode"] = mode_getter()
+        return Response(json.dumps(report), mimetype="application/json")
+
+
+def mount_page(app, sock, mode_getter):
+    """Mount the full browser experience: assets, console relay, mod status.
+
+    This is what the interactive launcher serves. A headless host calls
+    :func:`mount_headless` instead.
+
+    :param app: Flask app to attach to
+    :param sock: flask_sock Sock bound to `app`
+    :param mode_getter: Zero-arg callable returning the current mode string
+    """
+    _attach_asset_routes(app, sock)
+    make_mod_status_route(app, mode_getter)
+
+
+def mount_headless(app):
+    """Mount only the game-socket pointer: no page, no assets, no mod status.
+
+    :param app: Flask app to attach the pointer route to
+    """
+    _attach_game_only_routes(app)
 
 
 # -- WebSocket -----------------------------------------------------------------
@@ -628,7 +676,7 @@ def _send_display_updates():
 # a module-scope thread would start ticking the moment the module is imported.
 tick_thread = None
 
-def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
+def start(mode="host", port=None, port_start=5000, host="0.0.0.0", serve_assets=True):
     """Server startup: load mods, find a free port, launch Flask, and (host only)
     start the tick thread.
 
@@ -639,16 +687,29 @@ def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
     :param port: Exact port to listen on. Raises OSError if already in use.
         Takes precedence over `port_start`.
     :param port_start: First port to try when `port` is None; the search walks
-        upward until it finds a free one.
+        upward until it finds a free one (probed on `host`).
     :param host: Interface to bind. Defaults to "0.0.0.0" (all interfaces, i.e.
         reachable from the LAN). Pass "127.0.0.1" to bind loopback only.
-    :return: The port the merged HTTP/WebSocket server is listening on
+    :param serve_assets: When False, this is a *headless* dedicated server: the
+        browser page, static files, mod preloads, /clientlog and /mod_status are
+        NOT mounted. Only the game socket (and a plain-text pointer at ``/``)
+        is served. A headless host has no player environment to render.
+    :return: The port the HTTP/WebSocket server is listening on
     """
     global flask_server, loaded_mods, server_mode, tick_thread
     if mode not in ("host", "client"):
         raise ValueError(f"Unknown server mode {mode!r}; expected 'host' or 'client'")
     server_mode = mode
     load_report["mode"] = mode
+
+    # -- Mount the page routes -----------------------------------------------
+    # Deferred to here rather than done at import so a headless host can skip
+    # them entirely. Mounting is idempotent: start() may be called again after
+    # a notebook re-run without hitting Flask's duplicate-endpoint error.
+    if serve_assets:
+        mount_page(app, wSocket, lambda: server_mode)
+    elif "game_only_root" not in app.view_functions:
+        mount_headless(app)
 
     # -- Discover mods -------------------------------------------------------
     # discovery is fatal on a malformed tree (duplicate modID etc). In host mode
@@ -686,8 +747,10 @@ def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
     # The route itself is mounted once at import (see the module-level mount
     # below); authority is decided per connection by server_mode, because Flask
     # forbids adding routes after the first request.
-    if mode == "host":
+    if mode == "host" and serve_assets:
         print("Host mode: serving game socket at /server and browser assets")
+    elif mode == "host":
+        print("Host mode (headless): serving game socket at /server, no browser UI")
     else:
         print("Client mode: serving browser assets only (connect to a remote server)")
 
@@ -699,13 +762,16 @@ def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
     else:
         port = find_port(port_start, host)
     print(f"Port {port} open, launching server")
+    if host in ("0.0.0.0", "::", ""):
+        where = f"Server running on {host}:{port} (all interfaces — reachable from the LAN)"
+    else:
+        where = f"Server running on {host}:{port} (local only)"
+    # Headless hosts get their single link from the launcher instead, which is
+    # where it can be labelled for a human to copy.
+    print(where if serve_assets else f"Listening on {host}:{port}")
     flask_server = make_server(host, port, app, threaded=True)
     t = threading.Thread(target=flask_server.serve_forever, daemon=True)
     t.start()
-    if host in ("0.0.0.0", "::", ""):
-        print(f"Server running on {host}:{port} (all interfaces — reachable from the LAN)")
-    else:
-        print(f"Server running on {host}:{port} (local only)")
 
     if mode == "host":
         tick_thread = threading.Thread(target=start_tick, args=(DEFAULT_TICK_RATE,), daemon=True)
