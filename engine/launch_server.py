@@ -70,17 +70,20 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=None,
                         help="Listen on exactly this port (fails if taken). Default: search upward from 5000.")
     parser.add_argument("--host", default=None,
-                        help="Interface to bind. Default: 0.0.0.0 (all interfaces, reachable from the "
-                             "LAN). Use 127.0.0.1 to restrict the server to this machine.")
+                        help="Interface to bind. Default: 127.0.0.1 (loopback only, reachable from "
+                             "this machine alone). Use --lan to expose it to the network.")
     parser.add_argument("--lan", action="store_true",
-                        help="Bind 0.0.0.0 and print the LAN address to hand to other players "
-                             "(this is already the default, so it mainly serves as a reminder).")
+                        help="Bind 0.0.0.0 so other machines on the network can connect, and print "
+                             "this machine's LAN address. Off by default: the server is local-only "
+                             "unless you ask for it.")
     args = parser.parse_args(argv)
 
     if args.lan and args.host:
         parser.error("--lan and --host are mutually exclusive")
-    # --lan is shorthand for the default bind, kept as an explicit opt-in.
-    host = "0.0.0.0" if (args.lan or args.host is None) else args.host
+    # Local-only unless explicitly asked otherwise. Loopback is the safe
+    # default: starting a game server should never silently open a port to the
+    # whole network. --lan is the opt-in, --host is the precise override.
+    host = "0.0.0.0" if args.lan else (args.host or "127.0.0.1")
 
     tunnelProc = None
     try:

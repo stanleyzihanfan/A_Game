@@ -15,34 +15,39 @@ Run either with `-h`/`--help` to print the same information from the shell.
 | Flag | Effect |
 |---|---|
 | `--port N` | Listen on exactly this port. Fails loudly if it is taken instead of silently choosing another. Default: search upward from 5000. |
-| `--lan` | Bind all interfaces and print the machine's LAN address. This is already the default bind, so `--lan` mainly serves as an explicit reminder / a self-documenting startup line. |
+| `--lan` | Bind `0.0.0.0` so other machines on the network can connect, and print this machine's LAN address. **Off by default** — the server is local-only unless you ask for it. |
 | `--host ADDR` | Bind to a specific interface (e.g. `127.0.0.1` to keep the server local-only, or a specific NIC address). Mutually exclusive with `--lan`. |
 | `--tunnel` | Expose the server publicly through a [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) quick tunnel. Requires `cloudflared` on the machine. |
 
 ```bash
-python3 launch_server.py                  # LAN-reachable, port 5000+
+python3 launch_server.py                  # local-only, port 5000+
+python3 launch_server.py --lan            # reachable from the LAN
 python3 launch_server.py --port 5000      # pin the port
 python3 launch_server.py --tunnel         # public access via cloudflared
-python3 launch_server.py --host 127.0.0.1 # local-only
+python3 launch_server.py --host 0.0.0.0   # same as --lan, spelled differently
 ```
 
 ### Reaching the server from another machine (LAN)
 
-The server binds **`0.0.0.0`** by default, so it already listens on every
-interface. When it starts, the launcher prints the address other players should
-use:
+The server binds **`127.0.0.1`** by default, so nothing outside this machine can
+reach it. Starting a game server should not silently open a port to the whole
+network, so listening on every interface is an explicit choice:
 
-```
-Server running at http://localhost:5000
-  Browser UI:  http://localhost:5000/
-  Game socket: ws://localhost:5000/server
-  LAN (others connect here): http://192.168.1.42:5000/
+```bash
+python3 launch_server.py --lan
 ```
 
-Other players open the **LAN** URL in their browser, or enter
-`http://192.168.1.42:5000` on the client's Multiplayer connect screen. The page
-derives the game socket from `location.host`, so there is no second port or URL
-to configure — see [the wire protocol](wire_protocol.md).
+That binds `0.0.0.0` and prints the address other players should use:
+
+```
+Game server: ws://192.168.1.42:5000/server
+```
+
+Other players enter that link on their own client's **Multiplayer** connect
+screen. The page derives the game socket from the link they give it, so there is
+no second port or URL to configure — see [the wire protocol](wire_protocol.md).
+A dedicated server serves the game socket only; it does not serve the browser
+page, so joiners run `launch_client.py` themselves.
 
 If other machines cannot reach it while `localhost` works, the bind is fine and
 something outside the process is blocking the traffic: the host firewall (macOS
@@ -81,11 +86,14 @@ from server import core
 port = core.start(
     mode="host",        # "host" or "client"
     port=None,          # exact port, or None to search upward from port_start
-    port_start=5000,    # first port to try when port is None
-    host="0.0.0.0",     # bind interface; "127.0.0.1" for local-only
+    port_start=5000,    # first port to try when port is None (probed on `host`)
+    host="127.0.0.1",   # bind interface; "0.0.0.0" for the whole network
 )
 ```
 
 `core.start(...)` loads the mods, starts the HTTP/WebSocket server, and (in
 host mode) starts the tick thread. It blocks only in the sense that the server
 runs on background threads — call `core.shutdown()` to stop it.
+
+`find_port(start, host)` probes the same address the server will bind, so a
+port held on loopback only is detected rather than skipped.

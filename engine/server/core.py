@@ -408,13 +408,22 @@ def server(ws):
 wSocket.route("/server")(server)
 
 
-def find_port(start=5000):
-    """Find the first open port at or after `start`."""
+def find_port(start=5000, host="127.0.0.1"):
+    """Find the first open port at or after `start` for the given bind address.
+
+    The probe binds the SAME address the server will bind. Probing the wildcard
+    ("") would report a port as free even when another process already holds it
+    on loopback only, and the real bind would then fail after the search had
+    happily skipped past it.
+
+    :param start: First port to try
+    :param host: Interface the port must be free on (default loopback)
+    """
     port = start
     while True:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
-                s.bind(("", port))
+                s.bind((host, port))
                 return port
             except OSError:
                 print(f"Port {port} already in use, trying {port+1} next")
@@ -688,7 +697,7 @@ def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
     if port is not None:
         print(f"Using requested port {port}")
     else:
-        port = find_port(port_start)
+        port = find_port(port_start, host)
     print(f"Port {port} open, launching server")
     flask_server = make_server(host, port, app, threaded=True)
     t = threading.Thread(target=flask_server.serve_forever, daemon=True)
