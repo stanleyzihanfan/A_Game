@@ -62,6 +62,34 @@ return-to-menu.
 | `--port N` | Listen on exactly this port (fails loudly if taken). |
 | `--tunnel` | Expose the page publicly via cloudflared. |
 
+`launch_server.py` accepts:
+
+| Flag | Effect |
+|---|---|
+| `--port N` | Listen on exactly this port (fails loudly if taken). |
+| `--lan` | Explicitly bind all interfaces and print the LAN address to share. |
+| `--host ADDR` | Bind a specific interface (`127.0.0.1` keeps it local-only). |
+| `--tunnel` | Expose the server publicly via cloudflared. |
+
+These tables are summarised here for convenience; the canonical reference for
+every flag and environment variable is
+[engine/docs/cli.md](engine/docs/cli.md).
+
+### Playing over the LAN
+
+The server already binds `0.0.0.0`, so other machines on the network can
+connect out of the box. On startup it prints the address to hand out:
+
+```
+  LAN (others connect here): http://192.168.1.42:5000/
+```
+
+Players open that URL in their browser, or type `http://192.168.1.42:5000` into
+the Multiplayer connect screen. Everything (page *and* game socket) is on the
+one port. If `localhost` works but another machine can't connect, the process is
+fine — look at the host's firewall (macOS asks whether to allow incoming
+connections for Python) rather than the launcher.
+
 Ports are chosen so the two launchers do not collide by default:
 
 | Launcher | Default |

@@ -16,7 +16,7 @@ replace the whole interpreter — i.e. the notebook kernel — which makes the l
 cell show no output and leaves the session impossible to stop.
 
 Usage:
-    python3 launch_server.py [--tunnel]
+    python3 launch_server.py [--tunnel] [--port N] [--host ADDR | --lan]
 """
 import os, sys, importlib.util
 
