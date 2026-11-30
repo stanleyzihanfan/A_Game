@@ -16,6 +16,7 @@ manifests themselves are never loaded or streamed.
 
 | Topic | File |
 |---|---|
+| Launcher command-line flags and environment variables | [Launcher CLI](cli.md) |
 | Concepts, lifecycle, and the namespacing rule | [Concepts](concepts.md) |
 | The `manifest.json` schema | [Manifest](manifest.md) |
 | Server API — `Registry` (Python) | [Server: Registry](server_registry.md) |

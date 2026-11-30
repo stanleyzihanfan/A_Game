@@ -52,6 +52,7 @@ plugins:
 
 nav:
   - Home: README.md
+  - Launcher CLI: cli.md
   - Concepts: concepts.md
   - Manifest: manifest.md
   - Server API:

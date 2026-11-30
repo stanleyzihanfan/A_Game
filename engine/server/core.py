@@ -619,7 +619,7 @@ def _send_display_updates():
 # a module-scope thread would start ticking the moment the module is imported.
 tick_thread = None
 
-def start(mode="host", port=None, port_start=5000):
+def start(mode="host", port=None, port_start=5000, host="0.0.0.0"):
     """Server startup: load mods, find a free port, launch Flask, and (host only)
     start the tick thread.
 
@@ -631,6 +631,8 @@ def start(mode="host", port=None, port_start=5000):
         Takes precedence over `port_start`.
     :param port_start: First port to try when `port` is None; the search walks
         upward until it finds a free one.
+    :param host: Interface to bind. Defaults to "0.0.0.0" (all interfaces, i.e.
+        reachable from the LAN). Pass "127.0.0.1" to bind loopback only.
     :return: The port the merged HTTP/WebSocket server is listening on
     """
     global flask_server, loaded_mods, server_mode, tick_thread
@@ -688,10 +690,13 @@ def start(mode="host", port=None, port_start=5000):
     else:
         port = find_port(port_start)
     print(f"Port {port} open, launching server")
-    flask_server = make_server("0.0.0.0", port, app, threaded=True)
+    flask_server = make_server(host, port, app, threaded=True)
     t = threading.Thread(target=flask_server.serve_forever, daemon=True)
     t.start()
-    print(f"Server running on port {port}")
+    if host in ("0.0.0.0", "::", ""):
+        print(f"Server running on {host}:{port} (all interfaces — reachable from the LAN)")
+    else:
+        print(f"Server running on {host}:{port} (local only)")
 
     if mode == "host":
         tick_thread = threading.Thread(target=start_tick, args=(DEFAULT_TICK_RATE,), daemon=True)

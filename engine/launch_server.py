@@ -18,7 +18,7 @@ The engine's ``server`` package is resolved from the engine root (the folder
 containing this script), so this launcher works both from the engine repo root
 and from a game that embeds the engine under an ``engine/`` subfolder.
 """
-import argparse, subprocess, threading, traceback, shutil, os, sys
+import argparse, socket, subprocess, threading, traceback, shutil, os, sys
 
 # Make sure the engine root is on sys.path so `import server` resolves whether
 # this file is run from the engine repo root or from a game that embeds the
@@ -47,19 +47,46 @@ def find_cloudflared():
     return None
 
 
+def find_lan_ip():
+    """Best-effort guess at this machine's LAN address; returns None if unknown.
+
+    Opens a UDP socket toward a non-routable address: no packet is sent, but the
+    OS picks the interface it *would* use, which exposes the LAN IP.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        return sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
 def main(argv=None):
     """Entry point. Returns an exit code."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--tunnel", action="store_true", help="Expose via cloudflared tunnel")
     parser.add_argument("--port", type=int, default=None,
                         help="Listen on exactly this port (fails if taken). Default: search upward from 5000.")
+    parser.add_argument("--host", default=None,
+                        help="Interface to bind. Default: 0.0.0.0 (all interfaces, reachable from the "
+                             "LAN). Use 127.0.0.1 to restrict the server to this machine.")
+    parser.add_argument("--lan", action="store_true",
+                        help="Bind 0.0.0.0 and print the LAN address to hand to other players "
+                             "(this is already the default, so it mainly serves as a reminder).")
     args = parser.parse_args(argv)
+
+    if args.lan and args.host:
+        parser.error("--lan and --host are mutually exclusive")
+    # --lan is shorthand for the default bind, kept as an explicit opt-in.
+    host = "0.0.0.0" if (args.lan or args.host is None) else args.host
 
     tunnelProc = None
     try:
         # Locked to host mode: a dedicated server has no menu and must never be
         # demoted to a client-only asset host.
-        port = core.start(mode="host", port=args.port)
+        port = core.start(mode="host", port=args.port, host=host)
 
         # -- Tunnel (optional) -----------------------------------------------------
         # Only started when --tunnel is passed (e.g. for public multiplayer).
@@ -78,9 +105,12 @@ def main(argv=None):
                 if text:
                     print(text)
         else:
+            public_host = "localhost" if host == "127.0.0.1" else find_lan_ip()
             print(f"Server running at http://localhost:{port}")
             print(f"  Browser UI:  http://localhost:{port}/")
             print(f"  Game socket: ws://localhost:{port}/server")
+            if public_host and public_host != "localhost":
+                print(f"  LAN (others connect here): http://{public_host}:{port}/")
             # Block forever so the server stays alive
             threading.Event().wait()
 
