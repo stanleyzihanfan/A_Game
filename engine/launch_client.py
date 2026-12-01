@@ -1,39 +1,42 @@
 """
 Client launcher script.
 
-Starts the merged server process in either *host* or *client* mode and opens
-the browser at it. Optionally creates a public tunnel via cloudflared so remote
-players can reach this machine.
+Serves a **launcher** on one port and, behind it, **one game per player**. Each
+player who opens the link starts their own game on this machine: a separate
+forked process with its own world, mods, tick loop and connections. Two players
+using the same link are never in the same game unless they join each other's.
 
-Mode resolution
----------------
-``launch_client.py`` is the interactive entry point, so it does not decide the
-mode itself — the player does, in the browser menu. The process therefore
-starts in client mode (asset host) and the bootstrapped ``connect_menu`` mod
-asks it to become authoritative when the player picks Singleplayer:
+Why one game per player
+-----------------------
+The game server keeps its world, mods and connections in module-level state, so
+a single authoritative process cannot hold two independent games. Rather than
+thread that state through the engine, each game gets its own process: isolation
+is total by construction and the engine stays as it is.
 
-  1. process starts in client mode and serves the menu at http://host:port/
-  2. player picks Singleplayer -> the menu PUTs /local_host with a token
-     printed at startup
-  3. core switches to host mode: mounts the game socket and starts ticking
-  4. the browser then connects to ws://<page host>:<same port>/server
+What runs
+---------
+    control plane   http://<host>:<port>/          landing page + JSON API
+    game instance   internal loopback port        one player's game
+                    http://<host>:<port>/lane/<token>/...   routed to it
 
-Because the game socket lives on the SAME port and app as the assets, there is
-no second server to start, no second port to discover, and no cross-origin
-WebSocket — this is the payoff of merging the two servers.
+The token travels in a shareable link (``#lane=<token>``). The landing page
+starts a game, lists the ones this browser started, and joins one from a pasted
+link. Idle games are reaped; ``--max-connections`` bounds how many can run at
+once and rejects excess players with a message rather than a hang.
 
-The token exists so that a random page open in the player's browser cannot
-escalate a client-mode process into an authoritative host (a CSRF-style nudge).
-It is printed to the terminal and served to the page at /launch_token for the
-menu to use. A dedicated server started by ``launch_server.py`` is unaffected:
-it is born in host mode and exposes no escalation endpoint at all.
+Modes
+-----
+``--mode menu`` (default) is the above. ``--mode host`` is a single headless
+game instance and ``--mode client`` is a page-only asset server that never hosts
+— both kept so existing notebooks and links keep working.
 
-The engine's ``server``/``client`` packages are resolved from the engine root
-(the folder containing this script), so this launcher works both from the
-engine repo root and from a game that embeds the engine under an ``engine/``
-subfolder.
+The engine launcher is executed IN-PROCESS (not via os.execv) so this wrapper is
+also safe to run from a Jupyter/Colab notebook cell with `%run`. os.execv would
+replace the whole interpreter -- i.e. the notebook kernel -- which makes the
+launch cell show no output and leaves the session impossible to stop. The same
+reasoning is why instances fork rather than exec.
 """
-import argparse, subprocess, threading, traceback, shutil, os, sys, secrets, json
+import argparse, subprocess, threading, traceback, shutil, os, sys, re
 
 # Make sure the engine root is on sys.path so `import server` resolves whether
 # this file is run from the engine repo root or from a game that embeds the
@@ -44,16 +47,13 @@ if _ENGINE_ROOT not in sys.path:
 
 from server import core
 from server.discovery import ModpackError
+from server.instances import InstanceManager
+from server.control_plane import ControlPlane, _ConnectionTaken, build_app
 
-# The client searches from 8000 by default so it does not collide with a
-# dedicated server, which starts at 5000 (core.find_port's default). The port
-# search would resolve a clash anyway; starting apart just keeps the two from
-# stepping on each other's first choice in the common case.
+# Games are allocated from here, above the control plane's port so the two
+# ranges do not collide when a page is served at 8000.
 DEFAULT_PORT_START = 8000
-
-# High-entropy token guarding the Singleplayer escalation endpoint. Generated
-# per process; a dedicated server never uses it.
-_LAUNCH_TOKEN = secrets.token_urlsafe(16)
+INSTANCE_PORT_START = 8001
 
 
 # -- Cloudflared discovery -------------------------------------------------------
@@ -71,73 +71,71 @@ def find_cloudflared():
 
 
 def _install_escalation_routes():
-    """Add the Singleplayer escalation endpoints to the merged Flask app.
+    """Deprecated shim retained for notebook compatibility.
 
-    Only the interactive menu launcher installs these. A dedicated server never
-    does, and a forced-client launcher never does, so in both cases the menu
-    simply has no way to promote this process — Singleplayer stays unavailable,
-    which is the correct behaviour.
-
-    Flask raises on a duplicate endpoint name, so the presence check makes the
-    call idempotent under notebook re-runs.
+    The Singleplayer escalation endpoint (``PUT /local_host``) no longer exists:
+    a game is started by *allocating an instance*, not by promoting the shared
+    launcher process, because promoting it would move every player's page into
+    one world. Nothing installs those routes now.
     """
-    from flask import request, Response
-    app = core.app
-    if "local_host" in app.view_functions:
-        return
-
-    @app.route("/local_host", methods=["PUT", "POST"])
-    def local_host():
-        supplied = request.headers.get("X-Protean-Launch-Token", "")
-        if not supplied or not secrets.compare_digest(supplied, _LAUNCH_TOKEN):
-            return Response(json.dumps({"ok": False, "error": "bad launch token"}),
-                            403, mimetype="application/json")
-        if core.server_mode == "host":
-            return Response(json.dumps({"ok": True, "already": True}), mimetype="application/json")
-        core.switch_to_host()
-        print(f"Singleplayer requested -> this process is now authoritative on port {core.local_port}")
-        return Response(json.dumps({"ok": True, "already": False, "port": core.local_port}),
-                        mimetype="application/json")
-
-    @app.route("/launch_token")
-    def launch_token():
-        # Not a secret from the local player — it only stops *foreign* pages
-        # from asking this process to become a game server.
-        return Response(json.dumps({"token": _LAUNCH_TOKEN}), mimetype="application/json")
+    return None
 
 
-def main(argv=None):
-    """Entry point. Returns an exit code."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--tunnel", action="store_true", help="Expose the page via a cloudflared tunnel")
-    parser.add_argument("--mode", choices=("menu", "client", "host"), default="menu",
-                        help="'menu' (default) starts as an asset host and lets the browser menu choose "
-                             "singleplayer vs multiplayer; 'client' forces asset-only (multiplayer only, "
-                             "no Singleplayer option); 'host' is equivalent to launch_server.py")
-    parser.add_argument("--port", type=int, default=None,
-                        help="Listen on exactly this port (fails if taken). Default: search upward from 8000.")
-    args = parser.parse_args(argv)
+def serve_launcher(args):
+    """Run the multi-player launcher: control plane plus per-player instances.
+
+    :param args: Parsed command line
+    :return: Exit code
+    """
+    manager = InstanceManager(
+        host="127.0.0.1",
+        port_start=INSTANCE_PORT_START,
+        max_instances=args.max_connections,   # 0 means unlimited
+        idle_timeout=args.idle_timeout,
+    )
+    manager.start_reaper()
+
+    # The control plane needs a concrete port before instances are allocated so
+    # the two ranges never overlap.
+    port = args.port or core.find_port(DEFAULT_PORT_START, args.host)
+    plane = ControlPlane(manager, host=args.host, port=port)
+    app = build_app(plane)
+
+    from werkzeug.serving import WSGIRequestHandler, make_server
+
+    class _QuietHandler(WSGIRequestHandler):
+        """Request handler that does not log a tunnelled connection as an error.
+
+        A WebSocket tunnel ends by raising _ConnectionTaken after the socket is
+        already spent. Werkzeug turns any app exception into a logged 500, which
+        would bury real errors under one line per finished game.
+        """
+
+        def handle_error(self, e):
+            if isinstance(e, _ConnectionTaken):
+                return
+            super().handle_error(e)
+
+    plane.http_server = make_server(args.host, port, plane.wsgi_app(app),
+                                    threaded=True, request_handler=_QuietHandler)
+    threading.Thread(target=plane.http_server.serve_forever, daemon=True).start()
+
+    print(f"\nGame launcher available at http://{args.host}:{port}")
+    if args.host not in ("127.0.0.1", "localhost"):
+        print(f"  (bound to {args.host}: reachable as configured)")
+    if args.max_connections:
+        print(f"  Up to {args.max_connections} games at once; others are refused with a message.")
+    else:
+        print("  Unlimited concurrent games (pass --max-connections N to cap them).")
+    print("  Each player gets their own game. Open the link to start one.\n")
 
     tunnelProc = None
     try:
-        if args.mode == "host":
-            # Equivalent to launch_server.py: born authoritative, no menu needed.
-            port = core.start(mode="host", port=args.port, port_start=DEFAULT_PORT_START)
-        else:
-            # Born as an asset host; the menu may escalate to host on request.
-            port = core.start(mode="client", port=args.port, port_start=DEFAULT_PORT_START)
-            core.local_port = port
-            if args.mode == "menu":
-                _install_escalation_routes()
-                print(f"\nLaunch token (for the in-page menu): {_LAUNCH_TOKEN}")
-                print("  Singleplayer available: the menu can promote this process to host.")
-            else:
-                print("  Forced client mode: Singleplayer is unavailable.")
-
         if args.tunnel:
             CLOUDFLARED = find_cloudflared()
             if CLOUDFLARED is None:
-                raise FileNotFoundError("Cloudflared Installation not found on machine.\nDid you forget to install cloudflared?")
+                raise FileNotFoundError(
+                    "Cloudflared Installation not found on machine.\nDid you forget to install cloudflared?")
             tunnelProc = subprocess.Popen(
                 [CLOUDFLARED, "tunnel", "--url", f"http://localhost:{port}"],
                 stdout=subprocess.PIPE,
@@ -149,28 +147,100 @@ def main(argv=None):
                 if text:
                     print(text)
         else:
+            threading.Event().wait()
+    except KeyboardInterrupt:
+        print("\nCtrl+C received, shutting down...")
+        return 130
+    finally:
+        print("Stopping all games...")
+        manager.stop_all()
+        if plane.http_server:
+            plane.http_server.shutdown()
+        if tunnelProc:
+            tunnelProc.terminate()
+            tunnelProc.wait()
+    return 0
+
+
+def main(argv=None):
+    """Entry point. Returns an exit code."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tunnel", action="store_true", help="Expose the page via a cloudflared tunnel")
+    parser.add_argument("--mode", choices=("menu", "client", "host"), default="menu",
+                        help="'menu' (default) runs the launcher: every player gets their own game. "
+                             "'client' forces a page-only asset host (join others, never host); "
+                             "'host' is a single headless game server.")
+    parser.add_argument("--port", type=int, default=None,
+                        help=f"Listen on exactly this port (fails if taken). Default: search upward "
+                             f"from {DEFAULT_PORT_START}.")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="Interface the launcher binds. Default 127.0.0.1 (this machine only). "
+                             "Use 0.0.0.0 to let others on the network reach it.")
+    parser.add_argument("--lan", action="store_true",
+                        help="Shorthand for --host 0.0.0.0: let other machines on the network connect.")
+    parser.add_argument("--max-connections", type=int, default=0, metavar="N",
+                        help="Maximum number of games running at once. Extra players are told all "
+                             "slots are full instead of waiting. Default 0 = unlimited.")
+    parser.add_argument("--idle-timeout", type=int, default=1800, metavar="SECONDS",
+                        help="Reclaim a game nobody has touched for this long. Default 1800 (30 min); "
+                             "0 disables reclamation.")
+    args = parser.parse_args(argv)
+
+    if args.lan and args.host != "127.0.0.1":
+        parser.error("--lan and --host are mutually exclusive")
+    if args.lan:
+        args.host = "0.0.0.0"
+    if args.max_connections < 0:
+        parser.error("--max-connections must be 0 (unlimited) or greater")
+    if args.idle_timeout < 0:
+        parser.error("--idle-timeout must be 0 (disabled) or greater")
+
+    try:
+        if args.mode == "menu":
+            # serve_launcher owns its own teardown (it never touches core, since
+            # the launcher process hosts no game of its own).
+            return serve_launcher(args)
+
+        # --mode host / --mode client: the original single-server behaviour.
+        if args.mode == "host":
+            port = core.start(mode="host", port=args.port, host=args.host, serve_assets=False)
+            print(f"Game server: ws://localhost:{port}/server")
+        else:
+            port = core.start(mode="client", port=args.port, port_start=DEFAULT_PORT_START,
+                              host=args.host, serve_assets=True)
             print(f"Game available at http://localhost:{port}")
+
+        if args.tunnel:
+            CLOUDFLARED = find_cloudflared()
+            if CLOUDFLARED is None:
+                raise FileNotFoundError(
+                    "Cloudflared Installation not found on machine.\nDid you forget to install cloudflared?")
+            tunnelProc = subprocess.Popen(
+                [CLOUDFLARED, "tunnel", "--url", f"http://localhost:{port}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            print("Starting tunnel, waiting for URL...")
+            for line in tunnelProc.stdout:  # type: ignore
+                text = line.decode("utf-8", errors="replace").strip()
+                if text:
+                    print(text)
+        else:
             threading.Event().wait()
 
     except KeyboardInterrupt:
         print("\nCtrl+C received, shutting down...")
         return 130
     except ModpackError as e:
-        # In host mode an unusable mods tree is fatal, and it is a config
-        # mistake rather than a crash — show the actionable message plainly.
-        # (In client mode core.start() already degrades to serving assets and
-        # reports the problem through /mod_status, so this only fires for host.)
         print(f"\n\033[31mMod tree error:\033[0m\n{e}", file=sys.stderr)
         return 2
     except BaseException:
         traceback.print_exc()
         return 1
     finally:
-        print("Gracefully shutting down...")
-        core.shutdown()
-        if tunnelProc:
-            tunnelProc.terminate()
-            tunnelProc.wait()
+        if args.mode != "menu":
+            print("Gracefully shutting down...")
+            core.shutdown()
     return 0
 
 

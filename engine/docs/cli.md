@@ -74,23 +74,59 @@ disallows peer traffic, or a container whose ports are not published.
 
 ## `launch_client.py`
 
+The interactive launcher. It serves a **lobby**, and every player who opens it
+gets **their own game**: a separate process with its own world, mods and
+connections. Two people using the same link are never in each other's world
+unless they deliberately join one.
+
 | Flag | Effect |
 |---|---|
-| `--mode menu` (default) | Start as an asset host. The browser menu offers Singleplayer (promotes this process to host) or Multiplayer. |
-| `--mode client` | Asset-only: connect to remote servers only; Singleplayer is hidden. |
-| `--mode host` | Equivalent to `launch_server.py` — authoritative from the start. |
+| `--mode menu` (default) | Run the launcher: one game per player, chosen in the browser. |
+| `--mode client` | Asset-only: serve the page, join remote servers, never host. |
+| `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port. Fails loudly if it is taken. Default: search upward from 8000. |
-| `--tunnel` | Expose the page publicly via cloudflared. |
+| `--host ADDR` | Interface to bind. Default `127.0.0.1` (this machine only). |
+| `--lan` | Shorthand for `--host 0.0.0.0`. |
+| `--max-connections N` | Maximum concurrent games. Extra players get a clear "all slots are in use" message instead of waiting. Default `0` = unlimited. |
+| `--idle-timeout SECONDS` | Reclaim a game nobody has touched for this long. Default `1800`; `0` disables. |
+| `--tunnel` | Expose the launcher publicly via cloudflared. |
 
-Note that `launch_client.py` has **no** `--host`/`--lan` flag: it exists for the
-player who runs it on their own machine and connects out. Use
-`launch_server.py` when you want a box that others join.
+### How a game is started and reached
+
+```
+http://<host>:<port>/                     the lobby: start, join, resume
+http://<host>:<port>/lane/<token>/        one player's game (page + scripts)
+ws://<host>:<port>/lane/<token>/server    that game's socket
+```
+
+The lobby ("New Game") forks a game process on a loopback port and hands the
+browser its `#lane=<token>` link. The token travels in the URL fragment, which
+browsers never send to a server, so it only ever reaches the launcher's own
+lobby page.
+
+A link is shareable: sending someone `http://<host>:<port>/#lane=<token>` lets
+them join that specific game. Session tokens are memorable two-word names
+(`frozen-otter-a3f2`).
+
+### Limits and reclamation
+
+`--max-connections` bounds how many games run at once; each is a real process
+(~60 MiB), so this is the memory knob. When the limit is reached, the lobby
+answers `HTTP 429` and shows *"All N game slots are in use"* rather than
+leaving a player on a spinner, and a link to a game that has ended gets a
+"that game has ended" page rather than a dead socket.
+
+Idle games (no page, script or socket traffic for `--idle-timeout`) are killed
+and their ports freed. Reopening the link starts a *fresh* world: the previous
+world is not saved.
+
 
 ## Environment variables
 
 | Variable | Default | Used by | Meaning |
 |---|---|---|---|
 | `PROTEAN_MODS_DIR` | `mods/` next to the launcher | both | Mods directory to discover. A game's root wrapper sets this to the game's own `mods/`. |
+| `PROTEAN_URL_BASE` | *(unset)* | client | URL prefix the page is served under. The launcher sets this per game (`/lane/<token>`) so the page's own socket and asset URLs resolve against its game rather than the lobby. |
 | `PROTEAN_PING_INTERVAL` | `15` | server | Seconds between WebSocket pings, for noticing a dead peer. |
 | `PROTEAN_SOCKET_TIMEOUT` | `45` | server | Seconds of silence after which a connection is dropped. |
 

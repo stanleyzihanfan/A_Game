@@ -11,7 +11,7 @@ standalone entry point is still ``engine/launch_client.py``, which runs the
 merged server in *client* mode: it serves these assets and does not accept game
 connections of its own.
 """
-import socket, os, re, threading, mimetypes
+import socket, os, re, threading, mimetypes, json
 from flask import Response
 
 # The mod discovery walk is owned by the server package (it is the same walk
@@ -27,6 +27,17 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # engine
 # scripts (client_preload_js) that must be injected into the page BEFORE the
 # bootstrap scripts run — e.g. a mod that owns the pre-connection screen.
 MODS_DIR = os.environ.get("PROTEAN_MODS_DIR") or os.path.join(BASE_DIR, "mods")
+
+# When the launcher's control plane serves this instance to a player, the page
+# lives under /lane/<token>/ and needs to know it.
+#
+# Read at call time, NOT at import: a forked instance inherits this module
+# already imported from the parent (where the variable was unset), so caching it
+# here would leave every instance believing it is served from the root. The
+# child sets PROTEAN_URL_BASE before it starts serving, and this picks it up.
+def _url_base():
+    """Return the URL prefix this page is served under ("" or "/lane/<token>")."""
+    return os.environ.get("PROTEAN_URL_BASE", "")
 
 # Track active log-socket connections for clean shutdown
 active_log_connections = set()
@@ -107,10 +118,46 @@ def _inject_preload_scripts(html):
     return html.replace(marker, marker + "\n" + block, 1)
 
 
-def index():
-    """Serve the frontend page with mod preload scripts injected."""
+def index(base_path=None):
+    """Serve the frontend page with mod preload scripts injected.
+
+    :param base_path: URL prefix this page is mounted under. Defaults to
+        PROTEAN_URL_BASE: empty for the normal merged server, ``/lane/<token>``
+        when the launcher's control plane serves the page to a player and the
+        page's own URLs must resolve against its instance rather than the router.
+    """
+    if base_path is None:
+        base_path = _url_base()
     with open(os.path.join(BASE_DIR, "client/frontend.html"), "r") as f:
-        return Response(_inject_preload_scripts(f.read()), mimetype="text/html")
+        html = f.read()
+    html = _inject_preload_scripts(html)
+    if base_path:
+        html = _inject_base_path(html, base_path)
+    return Response(html, mimetype="text/html")
+
+
+def _inject_base_path(html, base_path):
+    """Inject ``window.__PROTEAN_BASE`` so relative URLs resolve per instance.
+
+    A player's page is served from ``/lane/<token>/`` on the control plane, so
+    any root-relative URL the client builds (``/clientlog``, most importantly)
+    would be sent to the *router* instead of to this instance. The client reads
+    this value instead of hardcoding a root.
+
+    Injected as the first thing in <head> so it is defined before any script,
+    including mod preloads, runs.
+
+    :param html: Page source
+    :param base_path: Prefix such as "/lane/frozen-otter-a3f2"
+    :return: Page with the global injected
+    """
+    prefix = base_path.rstrip("/")
+    script = f"<script>window.__PROTEAN_BASE = {json.dumps(prefix)};</script>"
+    m = re.search(r"<head[^>]*>", html, flags=re.IGNORECASE)
+    if not m:
+        return script + "\n" + html
+    marker = m.group(0)
+    return html.replace(marker, marker + "\n" + script, 1)
 
 
 def static_file(filename):

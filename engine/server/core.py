@@ -28,7 +28,7 @@ The local mod backends are still imported in ``"client"`` mode, since mod
 loading is shared, but with no tick thread and no game socket route nothing
 they register can ever be dispatched.
 """
-import socket, threading, msgpack, traceback, os, mimetypes, time, json
+import socket, threading, msgpack, traceback, os, mimetypes, time, json, sys
 from datetime import datetime
 from flask import Flask, Response, request
 from flask_cors import CORS
@@ -696,7 +696,7 @@ def start(mode="host", port=None, port_start=5000, host="0.0.0.0", serve_assets=
         is served. A headless host has no player environment to render.
     :return: The port the HTTP/WebSocket server is listening on
     """
-    global flask_server, loaded_mods, server_mode, tick_thread
+    global flask_server, loaded_mods, server_mode, tick_thread, local_port
     if mode not in ("host", "client"):
         raise ValueError(f"Unknown server mode {mode!r}; expected 'host' or 'client'")
     server_mode = mode
@@ -762,6 +762,11 @@ def start(mode="host", port=None, port_start=5000, host="0.0.0.0", serve_assets=
     else:
         port = find_port(port_start, host)
     print(f"Port {port} open, launching server")
+    # Publish the port here, not in the caller: everything that reports or acts
+    # on "this process's port" should see it as soon as the server is up.
+    # (launch_client used to assign this from outside, which left local_port
+    # None for any other caller and in the /local_host log line.)
+    local_port = port
     if host in ("0.0.0.0", "::", ""):
         where = f"Server running on {host}:{port} (all interfaces — reachable from the LAN)"
     else:
@@ -824,6 +829,70 @@ def switch_to_host():
         tick_thread.start()
         print("Started ticking thread")
     return True
+
+
+def serve(port, host="127.0.0.1", chunk_prefix=None):
+    """Run one complete interactive server on this module's app, and block.
+
+    This is the entry point for a *game instance*: the launcher forks a child
+    per player, and each child calls this to run exactly one server. Because
+    the child is a separate process, every module-level global in this file
+    (app, registry, game_state, active_connections, loaded_mods, ...) is that
+    instance's alone — no isolation machinery is needed or possible to get wrong.
+
+    The process is born authoritative (host mode) with the full browser page:
+    a player who opens their instance's link gets the menu, and Singleplayer in
+    that menu is just "connect to the socket I am already serving".
+
+    Log beautification
+    ------------------
+    With ``chunk_prefix`` set, lines printed here are tagged with this
+    instance's short name, so N concurrent instances in one terminal stay
+    attributable. Every print goes through :func:`_instance_print`, which is
+    swapped in for the builtin for the lifetime of the call — mod output
+    included, since mods print while loading and may print while ticking.
+
+    :param port: Exact port to bind. The launcher has already verified it is
+        free, so a taken port here is a fatal race, not something to search
+        around.
+    :param host: Interface to bind; loopback by default.
+    :param chunk_prefix: Short tag prefixed to every printed line, or None
+    :raises ModpackError: if the mods tree is malformed
+    """
+    if chunk_prefix:
+        _install_prefixed_print(chunk_prefix)
+    try:
+        start(mode="host", port=port, host=host, serve_assets=True)
+        print(f"Game instance ready at http://{host}:{port}/")
+    except ModpackError as e:
+        # A malformed mods tree is a config mistake, not a crash. Say so plainly;
+        # the supervisor sees the child exit and reports the game as gone.
+        print(f"\n\x1b[31mMod tree error:\x1b[0m\n{e}", file=sys.stderr)
+        raise
+    # Block forever. The supervisor kills this process to shut the instance
+    # down; there is no in-process teardown race to manage.
+    threading.Event().wait()
+
+
+def _install_prefixed_print(prefix):
+    """Replace builtins.print so every line is tagged with `prefix`.
+
+    Only the first line of each call is tagged; continuation lines and in-place
+    writes are passed through so formatted output (the \r-style status lines some
+    tools use) is not mangled. This is process-global, which is correct here: the
+    whole process is one instance.
+
+    :param prefix: Short tag, e.g. "lane-3"
+    """
+    import builtins
+    original = builtins.print
+    tag = f"\x1b[36m[{prefix}]\x1b[0m "
+
+    def prefixed_print(*args, **kwargs):
+        kwargs.setdefault("flush", True)
+        return original(tag, *args, **kwargs)
+
+    builtins.print = prefixed_print
 
 
 # -- Graceful shutdown ---------------------------------------------------------

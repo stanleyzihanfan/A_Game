@@ -90,7 +90,12 @@ const LOG_QUEUE_MAX = 500;
 
 function initLogSocket() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    logSocket = new WebSocket(`${proto}//${location.host}/clientlog`);
+    // __PROTEAN_BASE is injected by whichever game served this page (see
+    // client/launcher.py). It is non-empty when the launcher routes the page
+    // under /lane/<token>/, where a root-absolute "/clientlog" would reach the
+    // router instead of this page's own game.
+    const base = (window.__PROTEAN_BASE || "").replace(/\/+$/, "");
+    logSocket = new WebSocket(`${proto}//${location.host}${base}/clientlog`);
     logSocket.onopen = () => {
         logSocketReady = true;
         while (logQueue.length) {

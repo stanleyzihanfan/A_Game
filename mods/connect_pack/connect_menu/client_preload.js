@@ -135,62 +135,34 @@
         return localStorage.getItem("playerName") || "Player";
     }
 
-    // -- Singleplayer: promote this process to host ----------------------------
+    // -- Singleplayer: join the game this page was served from ----------------
     /**
-     * Ask the local server process to become authoritative, then build the
-     * connection details pointing at it.
+     * Build the connection details for playing here.
      *
-     * Three cases, and all three must work:
-     *   1. Process is ALREADY a host (dedicated server, or `--mode host`): there
-     *      is nothing to promote, so just connect to the game socket.
-     *   2. Process is a client-mode menu launcher: PUT /local_host with the
-     *      launch token, then connect.
-     *   3. Process cannot host at all: refuse cleanly instead of hanging.
+     * This page is served BY the game it belongs to. Under the multi-player
+     * launcher every player gets their own game instance and their page comes
+     * from it, so "Singleplayer" is simply connecting to the socket on this same
+     * origin. There is nothing to promote and no token to present.
      *
-     * @returns {Promise<{url: string, playerName: string, password: string}>}
+     * (This used to PUT /local_host to turn the shared launcher process into the
+     * game server. That model is gone: promoting one shared process would have
+     * moved every player's page into a single world. See server/instances.py.)
+     *
+     * @returns {{url: string, playerName: string, password: string, local: boolean}}
      */
-    async function startSingleplayer() {
-        // Assets and the game server share one origin now, so the socket is
-        // always /server relative to the page that served this menu.
+    function startSingleplayer() {
+        // Assets and the game server share one origin, so the socket is always
+        // relative to the page that served this menu. __PROTEAN_BASE carries the
+        // /lane/<token> prefix when the launcher is routing this page.
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const connection = () => ({
-            url: `${proto}//${location.host}/server`,
+        const base = (window.__PROTEAN_BASE || "").replace(/\/+$/, "");
+        return {
+            url: `${proto}//${location.host}${base}/server`,
             playerName: localPlayerName(),
             // connect_guard accepts a blank password for a brand-new player name.
             password: "",
             local: true,
-        });
-
-        // 1. Already authoritative? Nothing to promote.
-        let mode = null;
-        try {
-            const statusRes = await fetch("/mod_status", { cache: "no-store" });
-            if (statusRes.ok) mode = (await statusRes.json()).mode;
-        } catch (e) { /* fall through to the promotion path */ }
-        if (mode === "host") return connection();
-
-        // 2. Promote a client-mode process.
-        let token = "";
-        try {
-            const tokenRes = await fetch("/launch_token", { cache: "no-store" });
-            if (tokenRes.ok) token = (await tokenRes.json()).token || "";
-        } catch (e) {
-            // No token endpoint: this process was not started by the menu launcher.
-        }
-        if (!token) {
-            throw new Error("This process cannot host a game (started without the menu launcher). Use Multiplayer instead.");
-        }
-
-        const res = await fetch("/local_host", {
-            method: "PUT",
-            headers: { "X-Protean-Launch-Token": token },
-            cache: "no-store",
-        });
-        if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            throw new Error(body.error || `Server refused to start hosting (HTTP ${res.status}).`);
-        }
-        return connection();
+        };
     }
 
     // -- Provider ---------------------------------------------------------------
@@ -214,10 +186,11 @@
             async function onSingleplayer() {
                 singleBtn.disabled = true;
                 setError("");
-                setStatus("Starting local server…");
+                setStatus("Starting game…");
                 try {
-                    const info = await startSingleplayer();
-                    setStatus("Starting game…");
+                    // No server is started here: this page IS the game's own
+                    // page, so Singleplayer is just connecting to it.
+                    const info = startSingleplayer();
                     cleanup();
                     hideMenu();
                     resolve(info);
@@ -262,26 +235,10 @@
     injectStyles();
     buildOverlay();
 
-    // Hide Singleplayer up front when this process genuinely cannot host, so the
-    // player is not offered a button that is guaranteed to fail.
-    fetch("/mod_status", { cache: "no-store" })
-        .then(r => r.ok ? r.json() : null)
-        .then(status => {
-            if (!status) return;
-            if (status.mode !== "client") return;
-            // Client mode is the normal starting state for the interactive
-            // launcher, so this is not an error by itself: hosting is enabled
-            // lazily. Only mark it unavailable when no escalation endpoint is
-            // present, which means this was launched client-only.
-            return fetch("/launch_token", { cache: "no-store" }).then(res => {
-                if (!res.ok) {
-                    singleBtn.disabled = true;
-                    overlay.querySelector("#menu-singleplayer .hint").textContent =
-                        "Unavailable: this launcher cannot host";
-                }
-            });
-        })
-        .catch(() => { /* non-fatal: the button reports its own error */ });
+    // Singleplayer is always available here: this page was served by the game it
+    // belongs to, so connecting to it needs no promotion and cannot fail for
+    // lack of permission. A page-only client (`--mode client`) has no game to
+    // serve it from in the first place, so there is nothing to disable.
 
     window.connectMenuProvider = showMenuAndChoose;
     // Let the engine hide this menu when it shows a different screen, so the

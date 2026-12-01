@@ -157,13 +157,15 @@
             const errorDiv = document.getElementById("server-url-error");
 
             // Only seed fields that are empty, so a re-opened screen keeps what
-            // the player already typed instead of resetting it. Fall back to a
-            // localhost guess rather than leaving the field blank: the common
-            // case is joining a game on this machine, and the static page is
-            // itself served from the port a local host would be on.
+            // the player already typed instead of resetting it.
+            //
+            // Deliberately NOT defaulted to location.host: this page may be
+            // served by the launcher's router, whose host:port is a lobby, not a
+            // game. Defaulting to it would silently aim every "Multiplayer"
+            // attempt at the wrong server. The placeholder on the input says what
+            // a link looks like instead.
             if (!input.value) {
-                input.value = localStorage.getItem("serverURL")
-                    || `${location.protocol}//${location.host}`;
+                input.value = localStorage.getItem("serverURL") || "";
             }
             if (!nameInput.value) nameInput.value = localStorage.getItem("playerName") || "";
             errorDiv.innerText = notice || "";

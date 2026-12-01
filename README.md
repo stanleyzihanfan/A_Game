@@ -31,13 +31,27 @@ pip install flask flask-cors flask-sock msgpack
 python3 launch_client.py
 ```
 
-Open the URL it prints. The main menu offers:
+Open the URL it prints. That's a **launcher**, not a single game: pressing
+**New Game** gives you your own game — your own world, mods and process — and
+sends you into it. Everyone who opens the same link gets *their own* game, so
+sharing the link never drops anyone into someone else's world.
 
-- **Singleplayer** — this process becomes the server and you join it on the same
-  port. No second process, no second port.
-- **Multiplayer** — enter a server link (`http://host:port`) on the connect
-  screen. If the connection later drops, you are returned to that screen with a
-  notice explaining why.
+In game, the menu offers:
+
+- **Singleplayer** — join the game this page was served from.
+- **Multiplayer** — paste a server link (`ws://host:port/server`, or a game link
+  someone shared) on the connect screen. If the connection drops, you are
+  returned here with a notice explaining why.
+
+To let another machine on your network use your launcher:
+
+```bash
+python3 launch_client.py --lan
+```
+
+Cap how many games can run at once with `--max-connections N`. Players beyond
+the cap are told all slots are in use instead of waiting. Games nobody touches
+are reclaimed after 30 minutes (`--idle-timeout`).
 
 **To host for others** (a dedicated machine, no UI):
 
@@ -62,10 +76,14 @@ return-to-menu.
 
 | Flag | Effect |
 |---|---|
-| `--mode menu` (default) | Start as an asset host; the menu can promote it to host for Singleplayer. |
+| `--mode menu` (default) | Run the launcher: every player gets their own game. |
 | `--mode client` | Asset-only: connect to servers only, Singleplayer hidden. |
-| `--mode host` | Equivalent to `launch_server.py`. |
+| `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port (fails loudly if taken). |
+| `--host ADDR` | Interface to bind. Default `127.0.0.1` (this machine only). |
+| `--lan` | Shorthand for `--host 0.0.0.0`. |
+| `--max-connections N` | Max concurrent games; extra players are refused with a message. Default 0 = unlimited. |
+| `--idle-timeout SECONDS` | Reclaim a game nobody touched for this long. Default 1800; 0 disables. |
 | `--tunnel` | Expose the page publicly via cloudflared. |
 
 `launch_server.py` accepts:
@@ -152,15 +170,18 @@ python3 launch_client.py --tunnel
 ```
 engine/           Vendored Protean-Engine (git subtree; reusable, sandbox-free)
   server/         Engine backend: game server, tick loop, mod loader, discovery
+    instances.py    Launcher: one game process per player (fork + reap)
+    control_plane.py  Launcher: lobby page, session API, routing
+    proxy.py        Launcher: forwards HTTP and the game WebSocket per lane
   client/         Browser page, static assets, console relay
   docs/           Modding API reference (built with MkDocs)
-  launch_server.py  Engine host entry point (locked to host mode)
-  launch_client.py  Engine interactive entry point (menu, host/client choice)
+  launch_server.py  Engine host entry point (locked to host, headless)
+  launch_client.py  Engine launcher entry point (lobby + per-player games)
 mods/             This game's mods, each a folder with manifest.json + code
   connect_pack/     Modpack: main menu, connect screen, connect guard
   pause_menu/       In-game Escape menu (singleplayer pause, return to menu)
 launch_server.py  Game root host launcher (sets PROTEAN_MODS_DIR=mods)
-launch_client.py  Game root client launcher (sets PROTEAN_MODS_DIR=mods)
+launch_client.py  Game root launcher (sets PROTEAN_MODS_DIR=mods)
 ```
 
 ## Running a connect-only client
