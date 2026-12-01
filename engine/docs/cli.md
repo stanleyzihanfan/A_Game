@@ -4,10 +4,10 @@ The engine has two entry points. `launch_client.py` serves the browser page,
 mods and static assets; `launch_server.py` is a headless host that serves the
 game socket only. They differ in who owns the game socket.
 
-| Launcher | Default mode | Serves browser page | Default port search |
-|---|---|---|---|
-| `launch_server.py` | Locked to **host** (authoritative server, headless) | **no** — game socket only | upward from **5000** |
-| `launch_client.py` | **menu** — one instance per player, chosen in the browser | yes | upward from **8000** |
+| Launcher | Default mode | Serves browser page | Default bind | Default port search |
+|---|---|---|---|---|
+| `launch_server.py` | Locked to **host** (authoritative server, headless) | **no** — game socket only | `127.0.0.1`; `--lan` to expose | upward from **5000** |
+| `launch_client.py` | **menu** — one instance per player, chosen in the browser | yes | `0.0.0.0` (needed for LAN links) | upward from **8000** |
 
 Run either with `-h`/`--help` to print the same information from the shell.
 
@@ -85,11 +85,39 @@ unless they deliberately join one.
 | `--mode client` | Asset-only: serve the page, join remote servers, never host. |
 | `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port. Fails loudly if it is taken. Default: search upward from 8000. |
-| `--host ADDR` | Interface to bind. Default `127.0.0.1` (this machine only). |
-| `--lan` | Shorthand for `--host 0.0.0.0`. |
+| `--host ADDR` | Interface to bind. Default `0.0.0.0` — the launcher must be reachable on the network for its **LAN** option to produce working links. `127.0.0.1` makes it local-only, and LAN links will then not connect. |
 | `--max-connections N` | Maximum concurrent games. Extra players get a clear "all slots are in use" message instead of waiting. Default `0` = unlimited. |
 | `--idle-timeout SECONDS` | Reclaim a game nobody has touched for this long. Default `1800`; `0` disables. |
 | `--tunnel` | Expose the launcher publicly via cloudflared. |
+
+There is no `--lan` flag on `launch_client.py`: exposing a game to the network
+is the menu's **LAN** option, not a launch-time switch. `launch_server.py` has
+no menu, so it keeps `--lan`.
+
+### The three menu options
+
+The in-game menu is where a player decides who else is in their world:
+
+| Option | Starts | Link |
+|---|---|---|
+| **Singleplayer** | Your own game, played alone | none |
+| **LAN** | The *same* game Singleplayer would start, then shows a join link | `ws://<lan-ip>:<port>/lane/<token>/server` |
+| **Multiplayer** | Nothing — you join someone else's server | you paste theirs |
+
+**LAN** is Singleplayer plus a share panel: it starts you in your game exactly as
+Singleplayer does, and displays the address another player can join with, plus a
+copy button. On a machine with several network interfaces it offers every
+candidate address, because only you know which one your friend can reach. It
+resolves the link's host names against the lobby (see `GET
+/api/lane/<token>/links`), so a changed DHCP lease never yields a stale link.
+
+The guest opens **their own** `launch_client.py`, chooses **Multiplayer**, and
+pastes the link as the server URL.
+
+Games themselves stay bound to loopback: a guest never reaches a game port
+directly, only the lobby's `/lane/` route, which proxies through. What becomes
+reachable to the network is the lobby, not any single game.
+
 
 ### How a game is started and reached
 

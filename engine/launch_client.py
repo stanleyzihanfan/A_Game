@@ -46,6 +46,7 @@ if _ENGINE_ROOT not in sys.path:
     sys.path.insert(0, _ENGINE_ROOT)
 
 from server import core
+from server import netinfo
 from server.discovery import ModpackError
 from server.instances import InstanceManager
 from server.control_plane import ControlPlane, _ConnectionTaken, build_app
@@ -95,10 +96,16 @@ def serve_launcher(args):
     )
     manager.start_reaper()
 
+    # The lobby must listen on the network, not just loopback: it is the address
+    # that LAN guests connect to. Game instances stay on loopback and are only
+    # reachable through this lobby, so enabling LAN links does not expose a game
+    # socket directly -- the exposure is one lobby that routes to them.
+    bind_host = "0.0.0.0"
+
     # The control plane needs a concrete port before instances are allocated so
     # the two ranges never overlap.
-    port = args.port or core.find_port(DEFAULT_PORT_START, args.host)
-    plane = ControlPlane(manager, host=args.host, port=port)
+    port = args.port or core.find_port(DEFAULT_PORT_START, bind_host)
+    plane = ControlPlane(manager, host=bind_host, port=port)
     app = build_app(plane)
 
     from werkzeug.serving import WSGIRequestHandler, make_server
@@ -116,13 +123,22 @@ def serve_launcher(args):
                 return
             super().handle_error(e)
 
-    plane.http_server = make_server(args.host, port, plane.wsgi_app(app),
+    plane.http_server = make_server(bind_host, port, plane.wsgi_app(app),
                                     threaded=True, request_handler=_QuietHandler)
     threading.Thread(target=plane.http_server.serve_forever, daemon=True).start()
 
-    print(f"\nGame launcher available at http://{args.host}:{port}")
-    if args.host not in ("127.0.0.1", "localhost"):
-        print(f"  (bound to {args.host}: reachable as configured)")
+    # 127.0.0.1 rather than localhost for the same reason the share links use a
+    # literal address: on a host whose /etc/hosts maps localhost to ::1 first,
+    # this IPv4-only listener refuses the connection.
+    print(f"\nGame launcher available at http://127.0.0.1:{port}")
+    # Show the LAN addresses too: the menu's LAN button hands them out, but
+    # printing them here saves the host from opening the page just to see them.
+    lan_ips = netinfo.candidate_lan_ips()
+    if lan_ips:
+        for address in lan_ips:
+            print(f"  Reachable on the network at http://{address}:{port}")
+    else:
+        print("  (No network interface detected — LAN links will not work here.)")
     if args.max_connections:
         print(f"  Up to {args.max_connections} games at once; others are refused with a message.")
     else:
@@ -173,11 +189,10 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=None,
                         help=f"Listen on exactly this port (fails if taken). Default: search upward "
                              f"from {DEFAULT_PORT_START}.")
-    parser.add_argument("--host", default="127.0.0.1",
-                        help="Interface the launcher binds. Default 127.0.0.1 (this machine only). "
-                             "Use 0.0.0.0 to let others on the network reach it.")
-    parser.add_argument("--lan", action="store_true",
-                        help="Shorthand for --host 0.0.0.0: let other machines on the network connect.")
+    parser.add_argument("--host", default="0.0.0.0",
+                        help="Interface to bind. Default 0.0.0.0: the launcher must be reachable on "
+                             "the network for its LAN links to work. Use 127.0.0.1 for this machine "
+                             "only (LAN links will then not connect).")
     parser.add_argument("--max-connections", type=int, default=0, metavar="N",
                         help="Maximum number of games running at once. Extra players are told all "
                              "slots are full instead of waiting. Default 0 = unlimited.")
@@ -186,10 +201,6 @@ def main(argv=None):
                              "0 disables reclamation.")
     args = parser.parse_args(argv)
 
-    if args.lan and args.host != "127.0.0.1":
-        parser.error("--lan and --host are mutually exclusive")
-    if args.lan:
-        args.host = "0.0.0.0"
     if args.max_connections < 0:
         parser.error("--max-connections must be 0 (unlimited) or greater")
     if args.idle_timeout < 0:
@@ -204,7 +215,9 @@ def main(argv=None):
         # --mode host / --mode client: the original single-server behaviour.
         if args.mode == "host":
             port = core.start(mode="host", port=args.port, host=args.host, serve_assets=False)
-            print(f"Game server: ws://localhost:{port}/server")
+            # 127.0.0.1, not localhost: on hosts where localhost resolves to ::1
+            # first, an IPv4-only listener refuses the connection.
+            print(f"Game server: ws://127.0.0.1:{port}/server")
         else:
             port = core.start(mode="client", port=args.port, port_start=DEFAULT_PORT_START,
                               host=args.host, serve_assets=True)

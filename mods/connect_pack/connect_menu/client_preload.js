@@ -73,6 +73,32 @@
             .menu-btn .hint { display: block; color: #7d8798; font-size: 11px; margin-top: 4px; }
             .menu-status { color: #9fb4d4; min-height: 16px; font-size: 12px; text-align: center; }
             .menu-error { color: #ff5555; min-height: 16px; font-size: 12px; text-align: center; }
+            /* LAN share panel: shown after choosing LAN, before entering. */
+            .menu-links {
+                display: none; flex-direction: column; gap: 8px;
+                border: 1px solid #2f6ea8; background: #111a26;
+                border-radius: 7px; padding: 12px;
+            }
+            .menu-links.visible { display: flex; }
+            .menu-links .label { color: #9fb4d4; font-size: 11px; line-height: 1.5; }
+            .menu-links .link-row { display: flex; align-items: center; gap: 8px; }
+            .menu-links input {
+                flex: 1; min-width: 0; padding: 9px; font: 12px monospace;
+                background: #000; color: #7fd6a0; border: 1px solid #39404f; border-radius: 5px;
+            }
+            .menu-links .copy {
+                padding: 9px 12px; font: 12px monospace; cursor: pointer;
+                background: #23303f; color: #e8ecf4; border: 1px solid #39404f;
+                border-radius: 5px; white-space: nowrap;
+            }
+            .menu-links .copy:hover { background: #2d3d50; }
+            .menu-links .copy.done { background: #1f5136; border-color: #2f7a52; }
+            .menu-links .alts { display: flex; flex-wrap: wrap; gap: 6px; }
+            .menu-links .alts button {
+                font: 11px monospace; padding: 5px 9px; cursor: pointer;
+                background: #1a222d; color: #9fb4d4; border: 1px solid #2b3341; border-radius: 4px;
+            }
+            .menu-links .alts button:hover { background: #23303f; color: #e8ecf4; }
             /* Mobile: bigger tap targets, respect the safe area. */
             @media (pointer: coarse) {
                 .menu-box { padding: 20px 18px; gap: 14px; }
@@ -94,7 +120,7 @@
     let statusEl = null;
     let errorEl = null;
     let singleBtn = null;
-
+    let lanBtn = null;
     // -- Build the overlay ------------------------------------------------------
     function buildOverlay() {
         overlay = document.createElement("div");
@@ -106,13 +132,32 @@
 
                 <button class="menu-btn" id="menu-singleplayer">
                     Singleplayer
-                    <span class="hint">Host a game on this machine and join it</span>
+                    <span class="hint">Play on this machine</span>
+                </button>
+
+                <button class="menu-btn" id="menu-lan">
+                    LAN
+                    <span class="hint">Play here and share a link for others to join</span>
                 </button>
 
                 <button class="menu-btn" id="menu-multiplayer">
                     Multiplayer
                     <span class="hint">Connect to a server</span>
                 </button>
+
+                <div class="menu-links" id="menu-lan-links">
+                    <div class="label" id="menu-lan-label"></div>
+                    <div class="link-row">
+                        <input type="text" id="menu-lan-url" readonly spellcheck="false">
+                        <button class="copy" id="menu-lan-copy">Copy</button>
+                    </div>
+                    <div class="alts" id="menu-lan-alts"></div>
+                    <div class="label">
+                        The other player opens their own launcher, chooses Multiplayer,
+                        and pastes this as the server link.
+                    </div>
+                    <button class="copy" id="menu-lan-go">Start playing</button>
+                </div>
 
                 <div class="menu-status" id="menu-status"></div>
                 <div class="menu-error" id="menu-error"></div>
@@ -122,6 +167,7 @@
         statusEl = overlay.querySelector("#menu-status");
         errorEl = overlay.querySelector("#menu-error");
         singleBtn = overlay.querySelector("#menu-singleplayer");
+        lanBtn = overlay.querySelector("#menu-lan");
         return overlay;
     }
 
@@ -165,11 +211,116 @@
         };
     }
 
+    // -- LAN: same game as Singleplayer, plus a link for others ----------------
+    /**
+     * Fetch the addresses another player can use to join this game.
+     *
+     * The lobby owns this answer: the game instance listens on loopback, so the
+     * only usable address is the lobby's lane route, and only the lobby knows
+     * its own public port and which interfaces this machine has.
+     *
+     * @returns {Promise<{links: {label: string, url: string}[], hint: string}>}
+     */
+    async function fetchShareLinks() {
+        const base = (window.__PROTEAN_BASE || "").replace(/\/+$/, "");
+        const token = base.split("/").filter(Boolean).pop();
+        if (!token) {
+            // No /lane/<token> prefix: this page is served by something that is
+            // not the multi-player lobby (e.g. `--mode host`), so there is no
+            // lobby route to hand out.
+            throw new Error("This launcher cannot produce a join link. Run launch_client.py without --mode host.");
+        }
+        // The links endpoint lives on the lobby, which is the origin root.
+        const res = await fetch(`/api/lane/${encodeURIComponent(token)}/links`, { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            throw new Error(data.message || `Could not get a join link (HTTP ${res.status}).`);
+        }
+        if (!data.links || !data.links.length) {
+            throw new Error("No network address found. Is this machine on a network?");
+        }
+        return data;
+    }
+
+    /**
+     * Show the share panel and resolve once the player is ready to play.
+     *
+     * Resolves immediately if the player would rather just play locally, so LAN
+     * is never a dead end: it is Singleplayer with a courtesy step.
+     *
+     * @param {{links: {label: string, url: string}[]}} data
+     * @returns {Promise<void>}
+     */
+    function showLinkPanel(data) {
+        return new Promise((resolve) => {
+            const panel = overlay.querySelector("#menu-lan-links");
+            const labelEl = overlay.querySelector("#menu-lan-label");
+            const urlEl = overlay.querySelector("#menu-lan-url");
+            const copyBtn = overlay.querySelector("#menu-lan-copy");
+            const altsEl = overlay.querySelector("#menu-lan-alts");
+            const goBtn = overlay.querySelector("#menu-lan-go");
+
+            const [best, ...rest] = data.links;
+            urlEl.value = best.url;
+            labelEl.textContent =
+                data.links.length > 1
+                    ? "Share this link (pick the address your friend can reach):"
+                    : "Share this link:";
+
+            // Alternative addresses, for multi-homed machines where the guessed
+            // interface is not the one the guest can reach.
+            altsEl.innerHTML = "";
+            for (const link of rest) {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.textContent = link.label;
+                b.title = link.url;
+                b.addEventListener("click", () => {
+                    urlEl.value = link.url;
+                    copyBtn.classList.remove("done");
+                    copyBtn.textContent = "Copy";
+                });
+                altsEl.appendChild(b);
+            }
+
+            async function copy() {
+                try {
+                    // Clipboard API needs a secure context; fall back to select.
+                    if (navigator.clipboard && window.isSecureContext) {
+                        await navigator.clipboard.writeText(urlEl.value);
+                    } else {
+                        urlEl.select();
+                        document.execCommand("copy");
+                    }
+                    copyBtn.classList.add("done");
+                    copyBtn.textContent = "Copied";
+                } catch (e) {
+                    urlEl.select();
+                    copyBtn.textContent = "Press Ctrl+C";
+                }
+            }
+
+            function go() {
+                copyBtn.removeEventListener("click", copy);
+                goBtn.removeEventListener("click", go);
+                panel.classList.remove("visible");
+                resolve();
+            }
+
+            copyBtn.addEventListener("click", copy);
+            goBtn.addEventListener("click", go);
+
+            setStatus("");
+            panel.classList.add("visible");
+            setStatus("Others can join with that link.");
+        });
+    }
+
     // -- Provider ---------------------------------------------------------------
     /**
      * Show the menu and resolve the player's choice.
      *
-     * Resolves with connection details for Singleplayer, or with null for
+     * Resolves with connection details for Singleplayer or LAN, or with null for
      * Multiplayer so the bootstrap continues to the connect screen.
      *
      * @returns {Promise<{url: string, playerName: string, password: string}|null>}
@@ -185,6 +336,7 @@
 
             async function onSingleplayer() {
                 singleBtn.disabled = true;
+                lanBtn.disabled = true;
                 setError("");
                 setStatus("Starting game…");
                 try {
@@ -196,9 +348,35 @@
                     resolve(info);
                 } catch (err) {
                     singleBtn.disabled = false;
+                    lanBtn.disabled = false;
                     setStatus("");
                     setError(err && err.message ? err.message : String(err));
                 }
+            }
+
+            // LAN is Singleplayer plus a link: fetch the shareable addresses,
+            // show them, and once the host is ready, enter the SAME game
+            // Singleplayer would have entered. It deliberately builds its
+            // connection with startSingleplayer() so the two cannot drift.
+            async function onLan() {
+                lanBtn.disabled = true;
+                singleBtn.disabled = true;
+                setError("");
+                setStatus("Finding your join link…");
+                let data;
+                try {
+                    data = await fetchShareLinks();
+                } catch (err) {
+                    lanBtn.disabled = false;
+                    singleBtn.disabled = false;
+                    setStatus("");
+                    setError(err && err.message ? err.message : String(err));
+                    return;
+                }
+                await showLinkPanel(data);
+                cleanup();
+                hideMenu();
+                resolve(startSingleplayer());
             }
 
             function onMultiplayer() {
@@ -213,18 +391,25 @@
 
             function onKeydown(e) {
                 swallowKeys(e);
+                // Keys 1-3. Ignored while the share panel has focus so typing a
+                // number into the link field is not read as a menu choice.
+                const panelOpen = overlay.querySelector("#menu-lan-links").classList.contains("visible");
+                if (panelOpen) return;
                 if (e.key === "1") onSingleplayer();
-                if (e.key === "2") onMultiplayer();
+                if (e.key === "2") onLan();
+                if (e.key === "3") onMultiplayer();
             }
 
             function cleanup() {
                 singleBtn.removeEventListener("click", onSingleplayer);
+                lanBtn.removeEventListener("click", onLan);
                 multiplayerBtn.removeEventListener("click", onMultiplayer);
                 document.removeEventListener("keydown", onKeydown, true);
             }
 
             const multiplayerBtn = overlay.querySelector("#menu-multiplayer");
             singleBtn.addEventListener("click", onSingleplayer);
+            lanBtn.addEventListener("click", onLan);
             multiplayerBtn.addEventListener("click", onMultiplayer);
             // Capture phase so the menu sees keys before the game input handlers.
             document.addEventListener("keydown", onKeydown, true);

@@ -382,6 +382,40 @@ def build_app(plane):
             "at_capacity": plane.manager.at_capacity(),
         })
 
+    @app.route("/api/lane/<token>/links")
+    def api_lane_links(token):
+        """Return the addresses another player can use to join this game.
+
+        This is what the menu's LAN option displays. The instance itself only
+        listens on loopback, so every usable address goes through the lobby's
+        lane route; this endpoint is where that translation lives, because the
+        lobby is the only part that knows its own public port.
+
+        More than one candidate is returned on a multi-homed machine, plus a
+        loopback entry, so the host can pick one that the guest can actually
+        reach. The list is computed per request rather than once at start-up,
+        so a DHCP lease change does not produce a stale link.
+
+        :return: JSON {"ok", "token", "links": [{"label", "url"}], "hint"}
+        """
+        inst = plane.manager.peek(token)
+        if inst is None:
+            return _json_response(404, {
+                "ok": False,
+                "error": "gone",
+                "message": "That game is no longer running.",
+            })
+        # TLS matters to the scheme: a guest behind an https lobby needs wss.
+        scheme = "wss" if request.is_secure else "ws"
+        links = inst.share_links(plane.port, scheme=scheme)
+        return _json_response(200, {
+            "ok": True,
+            "token": token,
+            "links": links,
+            "hint": "Send one of these to the other player. They open their own "
+                    "launcher, choose Multiplayer, and paste it as the server link.",
+        })
+
     @app.route("/api/lane/<token>")
     def api_lane(token):
         """Report whether a session token is live, for a shareable link."""

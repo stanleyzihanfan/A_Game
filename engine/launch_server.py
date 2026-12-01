@@ -18,7 +18,7 @@ The engine's ``server`` package is resolved from the engine root (the folder
 containing this script), so this launcher works both from the engine repo root
 and from a game that embeds the engine under an ``engine/`` subfolder.
 """
-import argparse, socket, subprocess, threading, traceback, shutil, os, sys, re
+import argparse, subprocess, threading, traceback, shutil, os, sys, re
 
 # Make sure the engine root is on sys.path so `import server` resolves whether
 # this file is run from the engine repo root or from a game that embeds the
@@ -28,6 +28,7 @@ if _ENGINE_ROOT not in sys.path:
     sys.path.insert(0, _ENGINE_ROOT)
 
 from server import core
+from server import netinfo
 from server.discovery import ModpackError
 
 # -- Cloudflared discovery -------------------------------------------------------
@@ -50,17 +51,10 @@ def find_cloudflared():
 def find_lan_ip():
     """Best-effort guess at this machine's LAN address; returns None if unknown.
 
-    Opens a UDP socket toward a non-routable address: no packet is sent, but the
-    OS picks the interface it *would* use, which exposes the LAN IP.
+    Delegates to server.netinfo, which the interactive launcher also uses, so
+    both launchers always agree about which interface is the LAN one.
     """
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.connect(("10.255.255.255", 1))
-        return sock.getsockname()[0]
-    except OSError:
-        return None
-    finally:
-        sock.close()
+    return netinfo.find_lan_ip()
 
 
 def _print_link(link):
@@ -137,7 +131,11 @@ def main(argv=None):
         else:
             # One link, and nothing about a browser UI: a dedicated server serves
             # the game socket only. Players run launch_client.py and paste this.
-            address = "localhost" if host == "127.0.0.1" else (find_lan_ip() or "localhost")
+            #
+            # 127.0.0.1 rather than localhost on the loopback case: a host whose
+            # localhost resolves to ::1 first would hand out a link this
+            # IPv4-only listener refuses.
+            address = "127.0.0.1" if host == "127.0.0.1" else (find_lan_ip() or "127.0.0.1")
             _print_link(f"ws://{address}:{port}/server")
             # Block forever so the server stays alive
             threading.Event().wait()

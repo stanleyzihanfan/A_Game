@@ -38,16 +38,23 @@ sharing the link never drops anyone into someone else's world.
 
 In game, the menu offers:
 
-- **Singleplayer** — join the game this page was served from.
+- **Singleplayer** — play alone in your own game.
+- **LAN** — the same game, plus a **join link** you can send to someone on your
+  network. It plays exactly like Singleplayer and shows the address to hand out
+  (with a copy button, and every candidate address if your machine has several).
 - **Multiplayer** — paste a server link (`ws://host:port/server`, or a game link
   someone shared) on the connect screen. If the connection drops, you are
   returned here with a notice explaining why.
 
-To let another machine on your network use your launcher:
+So a friend on your network joins like this: you choose **LAN** and send them the
+link; they run `launch_client.py` themselves, choose **Multiplayer**, and paste
+it. Both of you are then in the same world.
 
-```bash
-python3 launch_client.py --lan
-```
+Your launcher listens on the network by default, because that link has to be
+reachable. Games stay bound to loopback and are only reached through the
+launcher, so what is exposed is the launcher, not any individual game's port.
+Pass `--host 127.0.0.1` if you want a strictly local-only launcher (LAN links
+then will not connect).
 
 Cap how many games can run at once with `--max-connections N`. Players beyond
 the cap are told all slots are in use instead of waiting. Games nobody touches
@@ -80,8 +87,7 @@ return-to-menu.
 | `--mode client` | Asset-only: connect to servers only, Singleplayer hidden. |
 | `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port (fails loudly if taken). |
-| `--host ADDR` | Interface to bind. Default `127.0.0.1` (this machine only). |
-| `--lan` | Shorthand for `--host 0.0.0.0`. |
+| `--host ADDR` | Interface to bind. Default `0.0.0.0`, which the LAN option needs; `127.0.0.1` makes it local-only. |
 | `--max-connections N` | Max concurrent games; extra players are refused with a message. Default 0 = unlimited. |
 | `--idle-timeout SECONDS` | Reclaim a game nobody touched for this long. Default 1800; 0 disables. |
 | `--tunnel` | Expose the page publicly via cloudflared. |

@@ -41,6 +41,8 @@ inject ``window.__PROTEAN_BASE`` for exactly that.
 import os, sys, socket, signal, threading, time, secrets, json, queue, select
 from urllib.parse import urlsplit
 
+from . import netinfo
+
 # -- Name generation -----------------------------------------------------------
 # Instance tokens are player-facing (they travel in a shared link), so they are
 # two memorable words from short lists rather than a raw random string. The
@@ -128,6 +130,36 @@ class Instance:
     def alive(self):
         """Return True if the child process has not exited."""
         return self.child_exit is None
+
+    def share_links(self, lobby_port, scheme="ws"):
+        """Return the addresses another player can use to join THIS game.
+
+        The instance listens on loopback, so a guest never talks to its port
+        directly. Every shareable address therefore points at the lobby's lane
+        route, which the lobby proxies through to this instance.
+
+        More than one address is returned because a multi-homed machine has no
+        single right answer: the link is only useful if the other player can
+        reach the interface it names, and only a human knows which that is.
+        Loopback is included last so the link still works for testing on the
+        same machine.
+
+        :param lobby_port: Port the lobby listens on (the port guests connect to)
+        :param scheme: "ws" for LAN/plain, "wss" when the lobby is behind TLS
+        :return: List of {"label", "url"} dicts, best candidate first
+        """
+        path = f"/lane/{self.token}/server"
+        links = []
+        for address in netinfo.candidate_lan_ips():
+            links.append({"label": address, "url": f"{scheme}://{address}:{lobby_port}{path}"})
+        # Loopback: always correct for a player on this same machine.
+        #
+        # Spelled 127.0.0.1, NOT localhost: on a host whose /etc/hosts maps
+        # localhost to ::1 first (common on Debian-family systems), a client
+        # that prefers IPv6 is refused, because the lobby listens on IPv4 only.
+        # A literal address cannot be resolved to the wrong family.
+        links.append({"label": "this machine", "url": f"{scheme}://127.0.0.1:{lobby_port}{path}"})
+        return links
 
     def public(self):
         """Return the JSON-safe summary handed to the control plane's API."""
