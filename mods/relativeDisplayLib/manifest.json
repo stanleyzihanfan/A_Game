@@ -7,7 +7,7 @@
     "author": "Eyeseminal",
     "backend_py": "main.py",
     "client_js": "client.js",
-    "enabled": true,
+    "enabled": false,
     "dependencies": [],
     "optional_dependencies": [],
     "incompatibilities": []
