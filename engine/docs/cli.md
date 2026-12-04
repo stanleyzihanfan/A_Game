@@ -7,7 +7,7 @@ game socket only. They differ in who owns the game socket.
 | Launcher | Default mode | Serves browser page | Default bind | Default port search |
 |---|---|---|---|---|
 | `launch_server.py` | Locked to **host** (authoritative server, headless) | **no** — game socket only | `127.0.0.1`; `--lan` to expose | upward from **5000** |
-| `launch_client.py` | **menu** — one instance per player, chosen in the browser | yes | `0.0.0.0` (needed for LAN links) | upward from **8000** |
+| `launch_client.py` | **menu** — opening the link starts one game instance per player | yes | `0.0.0.0` (needed for LAN links) | upward from **8000** |
 
 Run either with `-h`/`--help` to print the same information from the shell.
 
@@ -42,8 +42,8 @@ The launcher's only job is to print the link to share:
   Game server: ws://192.168.1.42:5000/server
 ```
 
-Players **run their own `launch_client.py`**, choose Multiplayer, and paste that
-link.
+Players open **their own launcher URL** (which starts their own game), choose
+Multiplayer, and paste that link.
 
 ### Reaching the server from another machine (LAN)
 
@@ -74,14 +74,16 @@ disallows peer traffic, or a container whose ports are not published.
 
 ## `launch_client.py`
 
-The interactive launcher. It serves a **lobby**, and every player who opens it
-gets **their own game**: a separate process with its own world, mods and
-connections. Two people using the same link are never in each other's world
-unless they deliberately join one.
+The interactive launcher. **There is no launcher page:** opening the URL starts
+a game immediately — a separate process with its own world, mods and
+connections — and redirects the browser into it. Two people using the same URL
+are never in each other's world unless they deliberately join one.
+
+The only menu is the one inside the game, owned by the `connect_menu` mod.
 
 | Flag | Effect |
 |---|---|
-| `--mode menu` (default) | Run the launcher: one game per player, chosen in the browser. |
+| `--mode menu` (default) | Run the launcher: opening the URL starts your own game. |
 | `--mode client` | Asset-only: serve the page, join remote servers, never host. |
 | `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port. Fails loudly if it is taken. Default: search upward from 8000. |
@@ -96,23 +98,25 @@ no menu, so it keeps `--lan`.
 
 ### The three menu options
 
-The in-game menu is where a player decides who else is in their world:
+The in-game menu is the only menu, and it is where a player decides who else is
+in their world (opening the launcher URL has already started the game whose page
+shows it):
 
 | Option | Starts | Link |
 |---|---|---|
-| **Singleplayer** | Your own game, played alone | none |
-| **LAN** | The *same* game Singleplayer would start, then shows a join link | `ws://<lan-ip>:<port>/lane/<token>/server` |
+| **Singleplayer** | Nothing new — you play the game you are already in, alone | none |
+| **LAN** | Nothing new — the *same* game, plus a join link to share | `ws://<lan-ip>:<port>/lane/<token>/server` |
 | **Multiplayer** | Nothing — you join someone else's server | you paste theirs |
 
-**LAN** is Singleplayer plus a share panel: it starts you in your game exactly as
+**LAN** is Singleplayer plus a share panel: it plays your game exactly as
 Singleplayer does, and displays the address another player can join with, plus a
 copy button. On a machine with several network interfaces it offers every
 candidate address, because only you know which one your friend can reach. It
-resolves the link's host names against the lobby (see `GET
+resolves the link's host names against the launcher (see `GET
 /api/lane/<token>/links`), so a changed DHCP lease never yields a stale link.
 
-The guest opens **their own** `launch_client.py`, chooses **Multiplayer**, and
-pastes the link as the server URL.
+The guest opens **their own** launcher URL, chooses **Multiplayer**, and pastes
+the link as the server URL.
 
 Games themselves stay bound to loopback: a guest never reaches a game port
 directly, only the lobby's `/lane/` route, which proxies through. What becomes
@@ -122,26 +126,53 @@ reachable to the network is the lobby, not any single game.
 ### How a game is started and reached
 
 ```
-http://<host>:<port>/                     the lobby: start, join, resume
+http://<host>:<port>/                     starts a game, then redirects into it
+GET /api/health                           the launcher's own liveness
+GET /api/lane/<token>                     is that game still running?
+GET /api/lane/<token>/links               addresses to share for that game (LAN)
 http://<host>:<port>/lane/<token>/        one player's game (page + scripts)
 ws://<host>:<port>/lane/<token>/server    that game's socket
 ```
 
-The lobby ("New Game") forks a game process on a loopback port and hands the
-browser its `#lane=<token>` link. The token travels in the URL fragment, which
-browsers never send to a server, so it only ever reaches the launcher's own
-lobby page.
+`GET /` is the whole launcher: it forks a game process on a loopback port, waits
+until that port accepts connections, and then answers `302` to
+`/lane/<token>/`. Waiting matters — forking returns before the child has loaded
+its mods and bound its server, so an immediate redirect would show the player a
+connection error for a game that is seconds away from working. If the game is
+still not up after 15 seconds, the player gets a "game is still starting, reload"
+page (`503`) instead of a broken redirect.
 
-A link is shareable: sending someone `http://<host>:<port>/#lane=<token>` lets
-them join that specific game. Session tokens are memorable two-word names
-(`frozen-otter-a3f2`).
+Nothing is remembered per browser: there is no session list, no `New Game`
+button and no owner cookie, so the same URL in two tabs is two separate worlds.
+A reload of `/` therefore forks a fresh game, while a reload of
+`/lane/<token>/` returns to the same one. Game tokens are memorable two-word
+names (`frozen-otter-a3f2`). A link to a game that has since ended answers
+`404 "That game has ended"` and tells the player to go back to the launcher URL
+for a fresh one.
+
+### What the console shows
+
+Because there is no page listing games, the launcher's console is the view of
+what is running. It logs every game starting and every one ending, with the
+number of games active:
+
+```
+[instances] started frozen-otter-a3f2 on 127.0.0.1:8001 (pid 41234) — 1 game active (max 4)
+[instances] reclaimed frozen-otter-a3f2 (exited) — 0 games active (max 4)
+[instances] reclaimed quiet-cedar-b71c (idle) — 1 game active (max 4)
+```
+
+`exited` means the game's process ended; `idle` means nobody touched it for
+`--idle-timeout`. Note that choosing **Multiplayer** from the menu leaves the
+game whose page you were on unvisited, so it is reclaimed as `idle` later — the
+game you join is someone else's.
 
 ### Limits and reclamation
 
 `--max-connections` bounds how many games run at once; each is a real process
-(~60 MiB), so this is the memory knob. When the limit is reached, the lobby
-answers `HTTP 429` and shows *"All N game slots are in use"* rather than
-leaving a player on a spinner, and a link to a game that has ended gets a
+(~60 MiB), so this is the memory knob. When the limit is reached, opening the
+launcher URL answers `HTTP 429` with an *"All game slots are in use"* page rather
+than leaving a player waiting, and a link to a game that has ended gets a
 "that game has ended" page rather than a dead socket.
 
 Idle games (no page, script or socket traffic for `--idle-timeout`) are killed

@@ -1,10 +1,10 @@
 """
 Client launcher script.
 
-Serves a **launcher** on one port and, behind it, **one game per player**. Each
-player who opens the link starts their own game on this machine: a separate
-forked process with its own world, mods, tick loop and connections. Two players
-using the same link are never in the same game unless they join each other's.
+Serves **one game per player** behind one address. Opening the address starts a
+game immediately: a separate forked process with its own world, mods, tick loop
+and connections. Two players using the same address are never in the same game
+unless they join each other's.
 
 Why one game per player
 -----------------------
@@ -15,14 +15,17 @@ is total by construction and the engine stays as it is.
 
 What runs
 ---------
-    control plane   http://<host>:<port>/          landing page + JSON API
+    control plane   http://<host>:<port>/          starts a game, then redirects
     game instance   internal loopback port        one player's game
                     http://<host>:<port>/lane/<token>/...   routed to it
 
-The token travels in a shareable link (``#lane=<token>``). The landing page
-starts a game, lists the ones this browser started, and joins one from a pasted
-link. Idle games are reaped; ``--max-connections`` bounds how many can run at
-once and rejects excess players with a message rather than a hang.
+There is no launcher page. ``GET /`` allocates a game, waits for it to bind and
+redirects to its lane, so the only menu is the in-game one (Singleplayer / LAN /
+Multiplayer, from the ``connect_menu`` mod). Nothing is remembered per browser:
+a game lives as long as its instance, and the console logs every start and
+death with the number of active games. Idle games are reaped;
+``--max-connections`` bounds how many can run at once and tells excess players
+all slots are in use rather than hanging.
 
 Modes
 -----
@@ -49,7 +52,7 @@ from server import core
 from server import netinfo
 from server.discovery import ModpackError
 from server.instances import InstanceManager
-from server.control_plane import ControlPlane, _ConnectionTaken, build_app
+from server.control_plane import ControlPlane, build_app
 
 # Games are allocated from here, above the control plane's port so the two
 # ranges do not collide when a page is served at 8000.
@@ -108,29 +111,15 @@ def serve_launcher(args):
     plane = ControlPlane(manager, host=bind_host, port=port)
     app = build_app(plane)
 
-    from werkzeug.serving import WSGIRequestHandler, make_server
+    from werkzeug.serving import make_server
 
-    class _QuietHandler(WSGIRequestHandler):
-        """Request handler that does not log a tunnelled connection as an error.
-
-        A WebSocket tunnel ends by raising _ConnectionTaken after the socket is
-        already spent. Werkzeug turns any app exception into a logged 500, which
-        would bury real errors under one line per finished game.
-        """
-
-        def handle_error(self, e):
-            if isinstance(e, _ConnectionTaken):
-                return
-            super().handle_error(e)
-
-    plane.http_server = make_server(bind_host, port, plane.wsgi_app(app),
-                                    threaded=True, request_handler=_QuietHandler)
+    plane.http_server = make_server(bind_host, port, plane.wsgi_app(app), threaded=True)
     threading.Thread(target=plane.http_server.serve_forever, daemon=True).start()
 
     # 127.0.0.1 rather than localhost for the same reason the share links use a
     # literal address: on a host whose /etc/hosts maps localhost to ::1 first,
     # this IPv4-only listener refuses the connection.
-    print(f"\nGame launcher available at http://127.0.0.1:{port}")
+    print(f"\nGame available at http://127.0.0.1:{port}")
     # Show the LAN addresses too: the menu's LAN button hands them out, but
     # printing them here saves the host from opening the page just to see them.
     lan_ips = netinfo.candidate_lan_ips()
@@ -140,10 +129,12 @@ def serve_launcher(args):
     else:
         print("  (No network interface detected — LAN links will not work here.)")
     if args.max_connections:
-        print(f"  Up to {args.max_connections} games at once; others are refused with a message.")
+        print(f"  Up to {args.max_connections} games at once; others are told all slots are in use.")
     else:
         print("  Unlimited concurrent games (pass --max-connections N to cap them).")
-    print("  Each player gets their own game. Open the link to start one.\n")
+    print("  Opening the link starts your own game immediately — there is no")
+    print("  launcher page. The menu (Singleplayer / LAN / Multiplayer) is inside")
+    print("  the game. Games starting and ending are logged here.\n")
 
     tunnelProc = None
     try:
@@ -183,7 +174,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--tunnel", action="store_true", help="Expose the page via a cloudflared tunnel")
     parser.add_argument("--mode", choices=("menu", "client", "host"), default="menu",
-                        help="'menu' (default) runs the launcher: every player gets their own game. "
+                        help="'menu' (default) runs the launcher: opening the link starts your own game. "
                              "'client' forces a page-only asset host (join others, never host); "
                              "'host' is a single headless game server.")
     parser.add_argument("--port", type=int, default=None,

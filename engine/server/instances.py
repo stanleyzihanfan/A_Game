@@ -24,14 +24,14 @@ The control plane owns the only port the world sees. Each instance binds its
 own **loopback** port, which is never advertised:
 
     http://<public host>:<port>/lane/<token>/...   -> instance's own port
-    http://<public host>:<port>/                   -> landing page
+    http://<public host>:<port>/                   -> starts a game, redirects there
     http://<public host>:<port>/api/...            -> control-plane JSON
 
-Players following a link carry the token in the URL *fragment*
-(``#lane=<token>``), which is never sent to a server. The landing page reads it
-and asks the control plane to enter that instance. The control plane is also
-the only place that knows which sessions are live, so it can answer "that game
-has ended" instead of leaving a player on a dead WebSocket.
+There is no launcher page: opening the lobby URL allocates an instance and
+redirects into it, and the only menu is the in-game one. A game link carries
+the token in the path (``/lane/<token>/``), so the control plane is also the
+only place that knows which games are live, and it can answer "that game has
+ended" instead of leaving a player on a dead WebSocket.
 
 Because the lane's page is served under ``/lane/<token>/``, the client needs to
 know that prefix or its relative asset requests and its console-log socket
@@ -128,8 +128,26 @@ class Instance:
         self.last_active = time.time()
 
     def alive(self):
-        """Return True if the child process has not exited."""
-        return self.child_exit is None
+        """Return True if the child process has not exited.
+
+        Asked of the OS rather than of a flag: nothing sets ``child_exit``, so
+        a flag would report a crashed game as alive forever. ``waitpid(WNOHANG)``
+        answers for any child of this process and reaps it in the same call, so
+        a dead game's process entry does not linger as a zombie for the life of
+        the launcher.
+
+        :return: True while the child is still running
+        """
+        try:
+            done, _ = os.waitpid(self.pid, os.WNOHANG)
+        except ChildProcessError:
+            # Already collected, or not our child: either way it is not running
+            # for us any more.
+            return False
+        except OSError:
+            # Let the caller stay optimistic; the idle reaper still bounds this.
+            return True
+        return done == 0
 
     def share_links(self, lobby_port, scheme="ws"):
         """Return the addresses another player can use to join THIS game.
@@ -237,16 +255,20 @@ class InstanceManager:
                 self._instances.pop(inst.token, None)
                 if inst.alive():
                     self._kill(inst.pid)
-                print(f"\x1b[33m[instances] reclaimed {inst.token} ({why})\x1b[0m")
+                print(f"\x1b[33m[instances] reclaimed {inst.token} ({why})"
+                      f" — {self._active_summary()}\x1b[0m")
 
     def stop_all(self):
         """Kill every instance. Called on launcher shutdown."""
         self._stopping.set()
         with self._lock:
-            pids = [i.pid for i in self._instances.values()]
+            pids = [(i.token, i.pid) for i in self._instances.values()]
             self._instances.clear()
-        for pid in pids:
+        for token, pid in pids:
             self._kill(pid)
+        if pids:
+            print(f"\x1b[33m[instances] stopped {len(pids)} game"
+                  f"{'' if len(pids) == 1 else 's'}; {self._active_summary()}\x1b[0m")
 
     @staticmethod
     def _kill(pid):
@@ -279,6 +301,19 @@ class InstanceManager:
         """Return True when another instance would exceed the configured cap."""
         return self.max_instances > 0 and self.count() >= self.max_instances
 
+    def _active_summary(self):
+        """Describe how many games are active, for the console log.
+
+        With no launcher page and no session list, this line is the operator's
+        only view of the fleet, so it appears on every start and every death.
+
+        :return: e.g. "1 game active (max 4)"
+        """
+        active = self.count()
+        noun = "game" if active == 1 else "games"
+        cap = f" (max {self.max_instances})" if self.max_instances else ""
+        return f"{active} {noun} active{cap}"
+
     def allocate(self):
         """Fork a new game instance and return it.
 
@@ -301,8 +336,23 @@ class InstanceManager:
             inst = Instance(token, pid, port)
             with self._lock:
                 self._instances[token] = inst
-            print(f"\x1b[32m[instances] started {token} on {self.host}:{port} (pid {pid})\x1b[0m")
+            print(f"\x1b[32m[instances] started {token} on {self.host}:{port}"
+                  f" (pid {pid}) — {self._active_summary()}\x1b[0m")
             return inst
+
+    def wait_until_ready(self, inst, timeout=15.0):
+        """Block until `inst` accepts connections, or the timeout expires.
+
+        A fork returns before the child has loaded its mods and bound its
+        listener. With no launcher page the player is redirected straight into
+        the game, so without this wait that redirect lands on a refusing port
+        and shows a 502 for a game that is seconds away from working.
+
+        :param inst: The instance returned by allocate()
+        :param timeout: Seconds to wait before giving up
+        :return: True if the instance is accepting connections
+        """
+        return wait_for_port(self.host, inst.port, timeout=timeout)
 
     def _fork_instance(self, token, port):
         """Fork a child that runs one server, and return its pid.
@@ -346,8 +396,8 @@ class InstanceManager:
         """Return the live Instance for `token` without marking it active.
 
         Use this for status queries. ``get()`` marks the instance active, so
-        polling a session list through ``get()`` would keep a game alive
-        forever and the idle reaper could never do its job.
+        polling whether a game is live through ``get()`` would keep that game
+        alive forever and the idle reaper could never do its job.
 
         :param token: Instance token
         """
