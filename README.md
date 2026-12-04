@@ -31,14 +31,14 @@ pip install flask flask-cors flask-sock msgpack
 python3 launch_client.py
 ```
 
-Open the URL it prints. That's a **launcher**, not a single game: pressing
-**New Game** gives you your own game — your own world, mods and process — and
-sends you into it. Everyone who opens the same link gets *their own* game, so
-sharing the link never drops anyone into someone else's world.
+Open the URL it prints. **There is no launcher page: opening the link starts
+your game immediately** — your own world, mods and process — and puts you in it.
+Everyone who opens the same link gets *their own* game, so sharing the link never
+drops anyone into someone else's world.
 
-In game, the menu offers:
+The only menu is the one inside the game:
 
-- **Singleplayer** — play alone in your own game.
+- **Singleplayer** — play here, alone in your own game.
 - **LAN** — the same game, plus a **join link** you can send to someone on your
   network. It plays exactly like Singleplayer and shows the address to hand out
   (with a copy button, and every candidate address if your machine has several).
@@ -47,8 +47,22 @@ In game, the menu offers:
   returned here with a notice explaining why.
 
 So a friend on your network joins like this: you choose **LAN** and send them the
-link; they run `launch_client.py` themselves, choose **Multiplayer**, and paste
-it. Both of you are then in the same world.
+link; they open their own launcher URL (which starts their own game), choose
+**Multiplayer**, and paste it. Both of you are then in the same world.
+
+The console running `launch_client.py` is the window into what is happening: it
+logs each game starting and each one ending, together with how many games are
+active:
+
+```
+[instances] started frozen-otter-a3f2 on 127.0.0.1:8001 (pid 41234) — 1 game active (max 4)
+[instances] reclaimed frozen-otter-a3f2 (idle) — 0 games active (max 4)
+```
+
+`exited` (the game's process ended) and `idle` (nobody touched it for
+`--idle-timeout`) are the two ways a game ends. Choosing **Multiplayer** from the
+menu leaves the game whose page you were on unvisited, so it is logged as `idle`
+later — the game you join is someone else's.
 
 Your launcher listens on the network by default, because that link has to be
 reachable. Games stay bound to loopback and are only reached through the
@@ -56,9 +70,11 @@ launcher, so what is exposed is the launcher, not any individual game's port.
 Pass `--host 127.0.0.1` if you want a strictly local-only launcher (LAN links
 then will not connect).
 
-Cap how many games can run at once with `--max-connections N`. Players beyond
-the cap are told all slots are in use instead of waiting. Games nobody touches
-are reclaimed after 30 minutes (`--idle-timeout`).
+Cap how many games can run at once with `--max-connections N`. Opening the link
+when every slot is taken shows an "all game slots are in use" page instead of
+waiting. Games nobody touches are reclaimed after 30 minutes (`--idle-timeout`);
+reloading a game link after that says the game has ended and points you back at
+the launcher URL for a fresh one.
 
 **To host for others** (a dedicated machine, no UI):
 
@@ -73,9 +89,9 @@ page, no assets. It prints one line:
   Game server: ws://192.168.1.42:5000/server
 ```
 
-Players run their own `launch_client.py`, choose **Multiplayer**, and paste that
-link. Press `Esc` in game for the pause menu (when hosting locally) and
-return-to-menu.
+Players open their own launcher URL (which starts their own game), choose
+**Multiplayer**, and paste that link. Press `Esc` in game for the pause menu
+(when hosting locally) and return-to-menu.
 
 ### Options
 
@@ -83,7 +99,7 @@ return-to-menu.
 
 | Flag | Effect |
 |---|---|
-| `--mode menu` (default) | Run the launcher: every player gets their own game. |
+| `--mode menu` (default) | Run the launcher: opening the link starts your own game. |
 | `--mode client` | Asset-only: connect to servers only, Singleplayer hidden. |
 | `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port (fails loudly if taken). |
@@ -121,7 +137,7 @@ That binds `0.0.0.0` and prints the socket address to hand out:
 Game server: ws://192.168.1.42:5000/server
 ```
 
-Other players run their own `launch_client.py`, choose **Multiplayer**, and paste
+Other players open their own launcher URL, choose **Multiplayer**, and paste
 that link — a dedicated server serves the game socket but not the browser page.
 If `localhost` works but another machine can't connect, the process is fine —
 look at the host's firewall (macOS asks whether to allow incoming connections
@@ -177,14 +193,14 @@ python3 launch_client.py --tunnel
 engine/           Vendored Protean-Engine (git subtree; reusable, sandbox-free)
   server/         Engine backend: game server, tick loop, mod loader, discovery
     instances.py    Launcher: one game process per player (fork + reap)
-    control_plane.py  Launcher: lobby page, session API, routing
+    control_plane.py  Launcher: starts a game on GET /, status API, routing
     proxy.py        Launcher: forwards HTTP and the game WebSocket per lane
   client/         Browser page, static assets, console relay
   docs/           Modding API reference (built with MkDocs)
   launch_server.py  Engine host entry point (locked to host, headless)
-  launch_client.py  Engine launcher entry point (lobby + per-player games)
+  launch_client.py  Engine launcher entry point (start a game per player)
 mods/             This game's mods, each a folder with manifest.json + code
-  connect_pack/     Modpack: main menu, connect screen, connect guard
+  connect_pack/     Modpack: the in-game menu, connect screen, connect guard
   pause_menu/       In-game Escape menu (singleplayer pause, return to menu)
 launch_server.py  Game root host launcher (sets PROTEAN_MODS_DIR=mods)
 launch_client.py  Game root launcher (sets PROTEAN_MODS_DIR=mods)

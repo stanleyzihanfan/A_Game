@@ -1,12 +1,13 @@
 /**
  * Main Menu mod (preload).
  *
- * The central launcher screen. This is the first thing a player sees from
- * `launch_client.py`, and it is what makes the two old launch scripts one.
+ * The only menu in the game. There is no launcher page: the address a player
+ * opens starts a game and sends them straight into it, so this menu is served
+ * BY the game it belongs to. It is therefore the one place the choice between
+ * Singleplayer, LAN and Multiplayer is made.
  *
- *   Singleplayer  -> asks the local process to become the authoritative server
- *                    (PUT /local_host with the launch token printed at startup),
- *                    then resolves with a connection back to this same origin.
+ *   Singleplayer  -> play here: connect to the socket on this same origin.
+ *   LAN           -> the same game, plus a share link others can join with.
  *   Multiplayer   -> resolves with nothing, which tells the engine bootstrap to
  *                    fall through to the connect screen (connect_screen mod).
  *
@@ -132,7 +133,7 @@
 
                 <button class="menu-btn" id="menu-singleplayer">
                     Singleplayer
-                    <span class="hint">Play on this machine</span>
+                    <span class="hint">Play here</span>
                 </button>
 
                 <button class="menu-btn" id="menu-lan">
@@ -338,7 +339,7 @@
                 singleBtn.disabled = true;
                 lanBtn.disabled = true;
                 setError("");
-                setStatus("Starting game…");
+                setStatus("Entering your game…");
                 try {
                     // No server is started here: this page IS the game's own
                     // page, so Singleplayer is just connecting to it.
@@ -421,9 +422,10 @@
     buildOverlay();
 
     // Singleplayer is always available here: this page was served by the game it
-    // belongs to, so connecting to it needs no promotion and cannot fail for
-    // lack of permission. A page-only client (`--mode client`) has no game to
-    // serve it from in the first place, so there is nothing to disable.
+    // belongs to (opening the launcher address starts that game), so connecting
+    // to it needs no promotion and cannot fail for lack of permission. A
+    // page-only client (`--mode client`) has no game to serve it from in the
+    // first place, so there is nothing to disable.
 
     window.connectMenuProvider = showMenuAndChoose;
     // Let the engine hide this menu when it shows a different screen, so the

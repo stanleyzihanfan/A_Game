@@ -3,7 +3,7 @@
     "namespace": "connect_menu",
     "name": "Main Menu",
     "version": "0.1.0",
-    "description": "Owns the main menu shown before connecting: Singleplayer (promotes this process to the authoritative server and connects to it) and Multiplayer (hands off to the connect_screen mod's server-link screen). Installed via 'client_preload_js', so it runs before the bootstrap and claims window.connectMenuProvider.",
+    "description": "Owns the only menu in the game (there is no launcher page: opening the launcher address starts a game and enters it). Singleplayer plays here, LAN plays here and shows a join link to share, Multiplayer hands off to the connect_screen mod's server-link screen. Installed via 'client_preload_js', so it runs before the bootstrap and claims window.connectMenuProvider.",
     "author": "A_Game",
     "backend_py": "",
     "client_js": "",
