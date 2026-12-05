@@ -46,6 +46,11 @@ from . import proxy
 from .instances import CapacityError
 
 
+# Bind addresses that mean "this machine only". ``localhost`` is included
+# because --host accepts it and it resolves to one of the loopback addresses.
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 class ControlPlane:
     """The launcher's front door: start a game, report status, and route."""
 
@@ -59,6 +64,18 @@ class ControlPlane:
         self.host = host
         self.port = port
         self.http_server = None
+
+    def local_only(self):
+        """Return True when the lobby listens on this machine alone.
+
+        Whether a join link can work is a property of this socket, not of the
+        game behind it: bound to loopback, no other machine can reach the lobby,
+        so any LAN address handed out would be a promise the launcher cannot
+        keep. The in-game LAN panel asks this before offering one.
+
+        :return: True if the bind address is loopback-only
+        """
+        return self.host in _LOOPBACK_HOSTS
 
     # -- Status page -----------------------------------------------------------
     def status_page(self, title, detail, link_label, link_href):
@@ -570,6 +587,11 @@ def build_app(plane):
         reach. The list is computed per request rather than once at start-up,
         so a DHCP lease change does not produce a stale link.
 
+        A local-only lobby answers with no links and ``local_only`` set: it
+        listens on loopback, so every address it could name is unreachable from
+        another machine. Naming one anyway is what made a default launch hand
+        out links that silently failed to connect.
+
         :return: JSON {"ok", "token", "links": [{"label", "url"}], "hint"}
         """
         inst = plane.manager.peek(token)
@@ -579,6 +601,15 @@ def build_app(plane):
                 "error": "gone",
                 "message": "That game is no longer running.",
             })
+        if plane.local_only():
+            return _json_response(200, {
+                "ok": True,
+                "token": token,
+                "links": [],
+                "local_only": True,
+                "hint": "This launcher is local-only, so no one else can reach it. "
+                        "Restart it with --lan to hand out a join link.",
+            })
         # TLS matters to the scheme: a guest behind an https lobby needs wss.
         scheme = "wss" if request.is_secure else "ws"
         links = inst.share_links(plane.port, scheme=scheme)
@@ -586,6 +617,7 @@ def build_app(plane):
             "ok": True,
             "token": token,
             "links": links,
+            "local_only": False,
             "hint": "Send one of these to the other player. They open the "
                     "launcher link they were given, choose Multiplayer, and "
                     "paste it as the server link.",

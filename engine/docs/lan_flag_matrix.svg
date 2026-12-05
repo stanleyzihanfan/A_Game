@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="816" viewBox="0 0 1180 816" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<rect width="1180" height="816" fill="#0b0e13"/>
+<text x="34" y="50" font-size="21" font-weight="700" fill="#e8ecf4">launch_client.py: what each menu button does, with and without --lan</text>
+<text x="34" y="78" font-size="13" fill="#9fb4d4">Default launch is private: loopback only, no network link printed. --lan is the single opt-in for both the socket and the shared link.</text>
+<rect x="206" y="98" width="454" height="34" rx="7" fill="#2b3340"/>
+<text x="220" y="120" font-size="13.5" font-weight="700" fill="#e8ecf4">WITHOUT --lan  (default)</text>
+<rect x="692" y="98" width="454" height="34" rx="7" fill="#1f3a4f"/>
+<text x="706" y="120" font-size="13.5" font-weight="700" fill="#e8ecf4">WITH --lan</text>
+<text x="34" y="166" font-size="14" font-weight="700" fill="#e8ecf4">Singleplayer</text>
+<text x="34" y="184" font-size="11" fill="#7d8ea8">menu button</text>
+<rect x="206" y="136" width="454" height="96" rx="8" fill="#1f5136" stroke="#2f7a52" stroke-width="1.5"/>
+<text x="220" y="158" font-size="11" font-weight="700" letter-spacing="0.8" fill="#b7f0cf">WORKS</text>
+<text x="220" y="178" font-size="12.5" fill="#b7f0cf">Plays the game this page belongs to. Nothing else</text>
+<text x="220" y="195" font-size="12.5" fill="#b7f0cf">starts.</text>
+<rect x="692" y="136" width="454" height="96" rx="8" fill="#1f5136" stroke="#2f7a52" stroke-width="1.5"/>
+<text x="706" y="158" font-size="11" font-weight="700" letter-spacing="0.8" fill="#b7f0cf">WORKS</text>
+<text x="706" y="178" font-size="12.5" fill="#b7f0cf">Identical: the game is already yours; the lobby is not</text>
+<text x="706" y="195" font-size="12.5" fill="#b7f0cf">involved.</text>
+<text x="34" y="278" font-size="14" font-weight="700" fill="#e8ecf4">LAN</text>
+<text x="34" y="296" font-size="11" fill="#7d8ea8">menu button</text>
+<rect x="206" y="248" width="454" height="96" rx="8" fill="#4a2320" stroke="#7a3a34" stroke-width="1.5"/>
+<text x="220" y="270" font-size="11" font-weight="700" letter-spacing="0.8" fill="#f3bdb6">NO LINK</text>
+<text x="220" y="290" font-size="12.5" fill="#f3bdb6">No link to give. Panel explains it, hides the address,</text>
+<text x="220" y="307" font-size="12.5" fill="#f3bdb6">and LAN falls back to playing locally (button reads</text>
+<text x="220" y="324" font-size="12.5" fill="#f3bdb6">Play).</text>
+<rect x="692" y="248" width="454" height="96" rx="8" fill="#1f5136" stroke="#2f7a52" stroke-width="1.5"/>
+<text x="706" y="270" font-size="11" font-weight="700" letter-spacing="0.8" fill="#b7f0cf">WORKS</text>
+<text x="706" y="290" font-size="12.5" fill="#b7f0cf">Shows ws://&lt;lan-ip&gt;:&lt;port&gt;/lane/&lt;token&gt;/server plus a</text>
+<text x="706" y="307" font-size="12.5" fill="#b7f0cf">copy button, and every candidate address.</text>
+<text x="34" y="390" font-size="14" font-weight="700" fill="#e8ecf4">Multiplayer</text>
+<text x="34" y="408" font-size="11" fill="#7d8ea8">menu button</text>
+<rect x="206" y="360" width="454" height="96" rx="8" fill="#1f5136" stroke="#2f7a52" stroke-width="1.5"/>
+<text x="220" y="382" font-size="11" font-weight="700" letter-spacing="0.8" fill="#b7f0cf">WORKS</text>
+<text x="220" y="402" font-size="12.5" fill="#b7f0cf">Outbound only: you join someone else's server. Your own</text>
+<text x="220" y="419" font-size="12.5" fill="#b7f0cf">ports stay closed.</text>
+<rect x="692" y="360" width="454" height="96" rx="8" fill="#1f5136" stroke="#2f7a52" stroke-width="1.5"/>
+<text x="706" y="382" font-size="11" font-weight="700" letter-spacing="0.8" fill="#b7f0cf">WORKS</text>
+<text x="706" y="402" font-size="12.5" fill="#b7f0cf">Unchanged. Your lobby being open does not affect joining</text>
+<text x="706" y="419" font-size="12.5" fill="#b7f0cf">others.</text>
+<line x1="34" y1="490" x2="1146" y2="490" stroke="#39404f" stroke-width="1"/>
+<text x="34" y="516" font-size="15" font-weight="700" fill="#e8ecf4">What actually changes under the menu</text>
+<text x="34" y="540" font-size="12.5" font-weight="600" fill="#c3d0e2">Console link printed</text>
+<text x="206" y="554" font-size="12" fill="#f3bdb6" font-family="ui-monospace, monospace">Only http://127.0.0.1:&lt;port&gt; + &quot;Local only&quot; hint</text>
+<text x="692" y="570" font-size="12" fill="#b7f0cf" font-family="ui-monospace, monospace">http://127.0.0.1:&lt;port&gt; AND http://&lt;lan-ip&gt;:&lt;port&gt;</text>
+<text x="34" y="604" font-size="12.5" font-weight="600" fill="#c3d0e2">Lobby socket binds</text>
+<text x="206" y="618" font-size="12" fill="#f3bdb6" font-family="ui-monospace, monospace">127.0.0.1 — unreachable from other machines</text>
+<text x="692" y="634" font-size="12" fill="#b7f0cf" font-family="ui-monospace, monospace">0.0.0.0 — reachable from the network</text>
+<text x="34" y="668" font-size="12.5" font-weight="600" fill="#c3d0e2">GET /api/lane/&lt;t&gt;/links</text>
+<text x="206" y="682" font-size="12" fill="#f3bdb6" font-family="ui-monospace, monospace">{&quot;links&quot;: [], &quot;local_only&quot;: true}</text>
+<text x="692" y="698" font-size="12" fill="#b7f0cf" font-family="ui-monospace, monospace">{&quot;links&quot;: [2 addresses], &quot;local_only&quot;: false}</text>
+<text x="34" y="732" font-size="12.5" font-weight="600" fill="#c3d0e2">Game instance sockets</text>
+<text x="206" y="746" font-size="12" fill="#f3bdb6" font-family="ui-monospace, monospace">loopback 127.0.0.1:&lt;8001+&gt;</text>
+<text x="692" y="762" font-size="12" fill="#b7f0cf" font-family="ui-monospace, monospace">loopback 127.0.0.1:&lt;8001+&gt; (unchanged)</text>
+</svg>

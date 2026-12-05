@@ -33,6 +33,19 @@ Modes
 game instance and ``--mode client`` is a page-only asset server that never hosts
 — both kept so existing notebooks and links keep working.
 
+Privacy
+-------
+Launching exposes nothing to the network. The control plane binds loopback, so
+only this machine can reach it, and no "reachable on the network" address is
+printed. ``--lan`` is the opt-in: it binds every interface and prints the
+addresses other machines can open.
+
+This has to be a launch-time decision rather than something the in-game LAN
+button can turn on: whether a port is reachable is a property of the socket, and
+that is decided before the first request. The same flag gates the join links the
+LAN button offers (see ``GET /api/lane/<token>/links``), so a local-only
+launcher never hands out an address that cannot connect.
+
 The engine launcher is executed IN-PROCESS (not via os.execv) so this wrapper is
 also safe to run from a Jupyter/Colab notebook cell with `%run`. os.execv would
 replace the whole interpreter -- i.e. the notebook kernel -- which makes the
@@ -74,6 +87,21 @@ def find_cloudflared():
     return None
 
 
+def resolve_bind_host(args):
+    """Return the interface the launcher should bind.
+
+    Local-only unless explicitly asked otherwise. Loopback is the safe default:
+    starting the launcher must never silently open a port to the whole network.
+    ``--lan`` is the opt-in, ``--host`` the precise override.
+
+    :param args: Parsed command line
+    :return: An address to bind
+    """
+    if args.lan:
+        return "0.0.0.0"
+    return args.host or "127.0.0.1"
+
+
 def _install_escalation_routes():
     """Deprecated shim retained for notebook compatibility.
 
@@ -99,11 +127,11 @@ def serve_launcher(args):
     )
     manager.start_reaper()
 
-    # The lobby must listen on the network, not just loopback: it is the address
-    # that LAN guests connect to. Game instances stay on loopback and are only
-    # reachable through this lobby, so enabling LAN links does not expose a game
-    # socket directly -- the exposure is one lobby that routes to them.
-    bind_host = "0.0.0.0"
+    # The lobby only listens on the network when asked: local-only is the safe
+    # default, so launching never silently opens a port. Game instances stay on
+    # loopback and are only reachable through this lobby, so --lan does not
+    # expose a game socket directly -- the exposure is one lobby that routes.
+    bind_host = resolve_bind_host(args)
 
     # The control plane needs a concrete port before instances are allocated so
     # the two ranges never overlap.
@@ -120,14 +148,20 @@ def serve_launcher(args):
     # literal address: on a host whose /etc/hosts maps localhost to ::1 first,
     # this IPv4-only listener refuses the connection.
     print(f"\nGame available at http://127.0.0.1:{port}")
-    # Show the LAN addresses too: the menu's LAN button hands them out, but
-    # printing them here saves the host from opening the page just to see them.
-    lan_ips = netinfo.candidate_lan_ips()
-    if lan_ips:
-        for address in lan_ips:
-            print(f"  Reachable on the network at http://{address}:{port}")
+    if plane.local_only():
+        # No network address to advertise, because there is nothing listening on
+        # one. Say what to do instead of printing a link that cannot connect.
+        print("  Local only (this machine). Other people cannot reach this game.")
+        print("  Restart with --lan to let them join from the network.")
     else:
-        print("  (No network interface detected — LAN links will not work here.)")
+        # The menu's LAN button hands these out, but printing them here saves the
+        # host from opening the page just to see them.
+        lan_ips = netinfo.candidate_lan_ips()
+        if lan_ips:
+            for address in lan_ips:
+                print(f"  Reachable on the network at http://{address}:{port}")
+        else:
+            print("  (No network interface detected — LAN links will not work here.)")
     if args.max_connections:
         print(f"  Up to {args.max_connections} games at once; others are told all slots are in use.")
     else:
@@ -180,10 +214,14 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=None,
                         help=f"Listen on exactly this port (fails if taken). Default: search upward "
                              f"from {DEFAULT_PORT_START}.")
-    parser.add_argument("--host", default="0.0.0.0",
-                        help="Interface to bind. Default 0.0.0.0: the launcher must be reachable on "
-                             "the network for its LAN links to work. Use 127.0.0.1 for this machine "
-                             "only (LAN links will then not connect).")
+    parser.add_argument("--lan", action="store_true",
+                        help="Bind 0.0.0.0 so other machines on the network can connect, and print "
+                             "this machine's LAN addresses. Off by default: launching is local-only "
+                             "and nothing outside this machine can reach it.")
+    parser.add_argument("--host", default=None,
+                        help="Interface to bind (e.g. 127.0.0.1 to keep it local-only, or a specific "
+                             "NIC address). Default 127.0.0.1; --lan binds every interface. "
+                             "Mutually exclusive with --lan.")
     parser.add_argument("--max-connections", type=int, default=0, metavar="N",
                         help="Maximum number of games running at once. Extra players are told all "
                              "slots are full instead of waiting. Default 0 = unlimited.")
@@ -192,6 +230,13 @@ def main(argv=None):
                              "0 disables reclamation.")
     args = parser.parse_args(argv)
 
+    if args.lan and args.host:
+        parser.error("--lan and --host are mutually exclusive")
+    # A tunnel publishes the lobby to the whole internet, which would quietly
+    # undo the local-only default. Exposing a port has to be one deliberate
+    # decision, so make --lan part of asking for it.
+    if args.tunnel and not args.lan:
+        parser.error("--tunnel exposes the launcher publicly; pass --lan too to make that explicit")
     if args.max_connections < 0:
         parser.error("--max-connections must be 0 (unlimited) or greater")
     if args.idle_timeout < 0:
@@ -204,14 +249,18 @@ def main(argv=None):
             return serve_launcher(args)
 
         # --mode host / --mode client: the original single-server behaviour.
+        # Same local-only default as the menu launcher. core.start() defaults its
+        # own `host` to 0.0.0.0, so passing this explicitly is what keeps these
+        # modes private unless --lan was asked for.
+        bind_host = resolve_bind_host(args)
         if args.mode == "host":
-            port = core.start(mode="host", port=args.port, host=args.host, serve_assets=False)
+            port = core.start(mode="host", port=args.port, host=bind_host, serve_assets=False)
             # 127.0.0.1, not localhost: on hosts where localhost resolves to ::1
             # first, an IPv4-only listener refuses the connection.
             print(f"Game server: ws://127.0.0.1:{port}/server")
         else:
             port = core.start(mode="client", port=args.port, port_start=DEFAULT_PORT_START,
-                              host=args.host, serve_assets=True)
+                              host=bind_host, serve_assets=True)
             print(f"Game available at http://localhost:{port}")
 
         if args.tunnel:
