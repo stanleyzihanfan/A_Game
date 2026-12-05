@@ -237,6 +237,13 @@
         if (!res.ok || !data.ok) {
             throw new Error(data.message || `Could not get a join link (HTTP ${res.status}).`);
         }
+        // A local-only launcher answers with no links on purpose: it listens on
+        // loopback, so there is nothing it could honestly hand out. That is a
+        // state to explain, not a failure -- the panel still opens, without a
+        // link, so choosing LAN falls back to playing locally.
+        if (data.local_only) {
+            return data;
+        }
         if (!data.links || !data.links.length) {
             throw new Error("No network address found. Is this machine on a network?");
         }
@@ -247,9 +254,11 @@
      * Show the share panel and resolve once the player is ready to play.
      *
      * Resolves immediately if the player would rather just play locally, so LAN
-     * is never a dead end: it is Singleplayer with a courtesy step.
+     * is never a dead end: it is Singleplayer with a courtesy step. A
+     * local-only launcher gets the same treatment, with the panel explaining
+     * why there is no link instead of showing an empty field.
      *
-     * @param {{links: {label: string, url: string}[]}} data
+     * @param {{links: {label: string, url: string}[], local_only?: boolean, hint?: string}} data
      * @returns {Promise<void>}
      */
     function showLinkPanel(data) {
@@ -261,27 +270,42 @@
             const altsEl = overlay.querySelector("#menu-lan-alts");
             const goBtn = overlay.querySelector("#menu-lan-go");
 
-            const [best, ...rest] = data.links;
-            urlEl.value = best.url;
-            labelEl.textContent =
-                data.links.length > 1
-                    ? "Share this link (pick the address your friend can reach):"
-                    : "Share this link:";
-
-            // Alternative addresses, for multi-homed machines where the guessed
-            // interface is not the one the guest can reach.
             altsEl.innerHTML = "";
-            for (const link of rest) {
-                const b = document.createElement("button");
-                b.type = "button";
-                b.textContent = link.label;
-                b.title = link.url;
-                b.addEventListener("click", () => {
-                    urlEl.value = link.url;
-                    copyBtn.classList.remove("done");
-                    copyBtn.textContent = "Copy";
-                });
-                altsEl.appendChild(b);
+            if (data.local_only) {
+                // Nothing to share: hide the link row rather than offer a read-only
+                // field holding a URL that cannot connect. "Start playing" stays,
+                // so LAN is still Singleplayer.
+                labelEl.textContent =
+                    data.hint || "This launcher is local-only. Restart it with --lan to share a link.";
+                urlEl.value = "";
+                urlEl.hidden = true;
+                copyBtn.hidden = true;
+                goBtn.textContent = "Play";
+            } else {
+                urlEl.hidden = false;
+                copyBtn.hidden = false;
+                goBtn.textContent = "Start playing";
+                const [best, ...rest] = data.links;
+                urlEl.value = best.url;
+                labelEl.textContent =
+                    data.links.length > 1
+                        ? "Share this link (pick the address your friend can reach):"
+                        : "Share this link:";
+
+                // Alternative addresses, for multi-homed machines where the guessed
+                // interface is not the one the guest can reach.
+                for (const link of rest) {
+                    const b = document.createElement("button");
+                    b.type = "button";
+                    b.textContent = link.label;
+                    b.title = link.url;
+                    b.addEventListener("click", () => {
+                        urlEl.value = link.url;
+                        copyBtn.classList.remove("done");
+                        copyBtn.textContent = "Copy";
+                    });
+                    altsEl.appendChild(b);
+                }
             }
 
             async function copy() {
@@ -313,7 +337,7 @@
 
             setStatus("");
             panel.classList.add("visible");
-            setStatus("Others can join with that link.");
+            setStatus(data.local_only ? "Playing alone on this machine." : "Others can join with that link.");
         });
     }
 

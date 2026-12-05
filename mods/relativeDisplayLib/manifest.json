@@ -1,6 +1,6 @@
 {
     "modID": "relativeDisplayLib",
-    "namespace": "relDisLib",
+    "namespace": "relDis",
     "name": "Relative Display Library",
     "version": "0.1.0-alpha",
     "description": "Library mod for relative display calculations",

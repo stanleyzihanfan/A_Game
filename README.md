@@ -64,11 +64,19 @@ active:
 menu leaves the game whose page you were on unvisited, so it is logged as `idle`
 later — the game you join is someone else's.
 
-Your launcher listens on the network by default, because that link has to be
-reachable. Games stay bound to loopback and are only reached through the
-launcher, so what is exposed is the launcher, not any individual game's port.
-Pass `--host 127.0.0.1` if you want a strictly local-only launcher (LAN links
-then will not connect).
+Your launcher is **local-only by default**: it listens on `127.0.0.1`, so only
+this machine can open it, and it prints no network address. Games stay bound to
+loopback and are only reached through the launcher, so `--lan` exposes the
+launcher, not any individual game's port:
+
+```bash
+python3 launch_client.py --lan
+```
+
+That binds every interface and prints the addresses others can open. Without it,
+the in-game **LAN** option explains that there is no link to share and plays the
+game locally instead. Whether a port is open is decided at launch, not by the
+menu — a running game cannot open one afterwards.
 
 Cap how many games can run at once with `--max-connections N`. Opening the link
 when every slot is taken shows an "all game slots are in use" page instead of
@@ -103,10 +111,11 @@ Players open their own launcher URL (which starts their own game), choose
 | `--mode client` | Asset-only: connect to servers only, Singleplayer hidden. |
 | `--mode host` | A single headless game server — same as `launch_server.py`. |
 | `--port N` | Listen on exactly this port (fails loudly if taken). |
-| `--host ADDR` | Interface to bind. Default `0.0.0.0`, which the LAN option needs; `127.0.0.1` makes it local-only. |
+| `--lan` | Bind all interfaces so others on your network can join, and print the LAN addresses. Off by default — launching is local-only. |
+| `--host ADDR` | Bind a specific interface. Default `127.0.0.1` (local-only). Mutually exclusive with `--lan`. |
 | `--max-connections N` | Max concurrent games; extra players are refused with a message. Default 0 = unlimited. |
 | `--idle-timeout SECONDS` | Reclaim a game nobody touched for this long. Default 1800; 0 disables. |
-| `--tunnel` | Expose the page publicly via cloudflared. |
+| `--tunnel` | Expose the page publicly via cloudflared. Requires `--lan` too. |
 
 `launch_server.py` accepts:
 
@@ -184,8 +193,13 @@ cloudflared so remote clients can connect:
 
 ```bash
 python3 launch_server.py --tunnel
-python3 launch_client.py --tunnel
+python3 launch_client.py --lan --tunnel
 ```
+
+`launch_client.py` requires `--lan` alongside `--tunnel`: a tunnel publishes the
+lobby to the whole internet, which would otherwise quietly undo the local-only
+default. `launch_server.py` binds loopback but its socket is not reachable
+without the tunnel, so it takes `--tunnel` on its own.
 
 ## Layout
 
@@ -237,6 +251,13 @@ Start the local docs server:
 ```bash
 ./.venv-docs/bin/mkdocs serve --config-file engine/mkdocs.yml --docs-dir engine/docs
 ```
+
+If already in venv:
+
+```bash
+mkdocs serve --config-file engine/mkdocs.yml
+'''
+
 
 To build the site once as static files (output to `site/`), run:
 
