@@ -72,6 +72,17 @@
             .menu-btn:hover:not(:disabled) { background: #27313f; border-color: #5b6b86; }
             .menu-btn:disabled { opacity: 0.45; cursor: not-allowed; }
             .menu-btn .hint { display: block; color: #7d8798; font-size: 11px; margin-top: 4px; }
+            /* A button that stays visible but cannot be used (LAN without --lan).
+               Greyed out rather than removed, so the option is still explained and
+               the reason is available on hover (and on keyboard focus). */
+            .menu-btn.is-unavailable,
+            .menu-btn.is-unavailable:disabled {
+                background: #14181f; color: #6b7484; border-color: #2b313d;
+                border-style: dashed; cursor: not-allowed; opacity: 0.75;
+            }
+            .menu-btn.is-unavailable .hint { color: #5f6877; }
+            .menu-btn.is-unavailable:hover:not(:disabled),
+            .menu-btn.is-unavailable:focus-visible { border-color: #4a5263; }
             .menu-status { color: #9fb4d4; min-height: 16px; font-size: 12px; text-align: center; }
             .menu-error { color: #ff5555; min-height: 16px; font-size: 12px; text-align: center; }
             /* LAN share panel: shown after choosing LAN, before entering. */
@@ -136,9 +147,9 @@
                     <span class="hint">Play here</span>
                 </button>
 
-                <button class="menu-btn" id="menu-lan">
+                <button class="menu-btn" id="menu-lan" aria-describedby="menu-lan-hint">
                     LAN
-                    <span class="hint">Play here and share a link for others to join</span>
+                    <span class="hint" id="menu-lan-hint">Play here and share a link for others to join</span>
                 </button>
 
                 <button class="menu-btn" id="menu-multiplayer">
@@ -214,6 +225,82 @@
 
     // -- LAN: same game as Singleplayer, plus a link for others ----------------
     /**
+     * The token that identifies this page's lane, if it has one.
+     *
+     * @returns {string|null} "" segments removed; null when this page was not
+     *     served through the lobby's /lane/<token> route.
+     */
+    function laneToken() {
+        const base = (window.__PROTEAN_BASE || "").replace(/\/+$/, "");
+        return base.split("/").filter(Boolean).pop() || null;
+    }
+
+    const LOCAL_ONLY_HINT =
+        "This launcher is local-only, so no one else can reach it. "
+        + "Restart it with --lan to hand out a join link.";
+
+    /**
+     * Ask the lobby whether this launcher can hand out a join link at all.
+     *
+     * `--lan` is a launch-time decision (the lobby either binds every interface
+     * or it does not), so the menu asks once, up front, instead of only finding
+     * out when the player clicks LAN. The answer is the same field the share
+     * panel reads: `local_only` with a `hint` explaining what to do about it.
+     *
+     * Never throws: any failure to answer leaves LAN as it was (usable), which
+     * is the old behaviour and still safe -- the click path re-checks.
+     *
+     * @returns {Promise<{available: boolean, hint: string}>}
+     */
+    async function probeLanAvailability() {
+        const token = laneToken();
+        if (!token) {
+            // No /lane/<token> prefix: this page is served by something that is
+            // not the multi-player lobby (e.g. `--mode host`), so there is no
+            // lobby route to hand out.
+            return {
+                available: false,
+                hint: "This launcher cannot produce a join link. "
+                    + "Run launch_client.py without --mode host.",
+            };
+        }
+        try {
+            const res = await fetch(`/api/lane/${encodeURIComponent(token)}/links`, { cache: "no-store" });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok) {
+                return { available: true, hint: "" };
+            }
+            if (data.local_only) {
+                return { available: false, hint: data.hint || LOCAL_ONLY_HINT };
+            }
+            return { available: true, hint: "" };
+        } catch (err) {
+            return { available: true, hint: "" };
+        }
+    }
+
+    /**
+     * Flag the LAN button as unavailable: still visible and still reads LAN, but
+     * greyed out, inert, and explaining on hover why it cannot be used.
+     *
+     * The hint lives in both `title` (the tooltip the player asked for) and the
+     * button's own hint line, so it is readable without a mouse too.
+     *
+     * @param {string} hint Why LAN is unavailable, and what to do instead.
+     */
+    function markLanUnavailable(hint) {
+        const hintEl = overlay.querySelector("#menu-lan-hint");
+        if (hintEl) hintEl.textContent = hint;
+        lanBtn.title = `${hint} (Launch with --lan.)`;
+        lanBtn.disabled = true;
+        lanBtn.classList.add("is-unavailable");
+        lanBtn.setAttribute("aria-disabled", "true");
+        // A disabled button cannot be hovered meaningfully on touch and cannot
+        // take focus, so keep the tooltip reachable from the keyboard.
+        lanBtn.tabIndex = 0;
+    }
+
+    /**
      * Fetch the addresses another player can use to join this game.
      *
      * The lobby owns this answer: the game instance listens on loopback, so the
@@ -223,8 +310,7 @@
      * @returns {Promise<{links: {label: string, url: string}[], hint: string}>}
      */
     async function fetchShareLinks() {
-        const base = (window.__PROTEAN_BASE || "").replace(/\/+$/, "");
-        const token = base.split("/").filter(Boolean).pop();
+        const token = laneToken();
         if (!token) {
             // No /lane/<token> prefix: this page is served by something that is
             // not the multi-player lobby (e.g. `--mode host`), so there is no
@@ -276,7 +362,7 @@
                 // field holding a URL that cannot connect. "Start playing" stays,
                 // so LAN is still Singleplayer.
                 labelEl.textContent =
-                    data.hint || "This launcher is local-only. Restart it with --lan to share a link.";
+                    data.hint || LOCAL_ONLY_HINT;
                 urlEl.value = "";
                 urlEl.hidden = true;
                 copyBtn.hidden = true;
@@ -356,6 +442,19 @@
             setStatus("");
             showMenu();
 
+            // Whether --lan was passed. Unknown (null) until the lobby answers;
+            // until then LAN behaves exactly as it always did.
+            let lanAvailable = null;
+
+            // Ask the lobby whether a join link is possible, and grey the LAN
+            // button out if it is not. Runs alongside the player's first click,
+            // so the button is still fully usable when LAN is possible.
+            probeLanAvailability().then((res) => {
+                if (lanAvailable !== null) return; // the menu is already resolving
+                lanAvailable = res.available;
+                if (!res.available) markLanUnavailable(res.hint);
+            });
+
             // Stop gameplay keys reaching the world while the menu is up.
             function swallowKeys(e) { e.stopPropagation(); }
 
@@ -373,7 +472,9 @@
                     resolve(info);
                 } catch (err) {
                     singleBtn.disabled = false;
-                    lanBtn.disabled = false;
+                    // LAN stays greyed out when it is greyed out by --lan, not
+                    // by this failure: re-enabling it would undo the lock.
+                    if (lanAvailable !== false) lanBtn.disabled = false;
                     setStatus("");
                     setError(err && err.message ? err.message : String(err));
                 }
@@ -384,6 +485,11 @@
             // Singleplayer would have entered. It deliberately builds its
             // connection with startSingleplayer() so the two cannot drift.
             async function onLan() {
+                // Greyed out means it was launched without --lan: the port is
+                // closed to other machines, so there is no link to find. The
+                // button already shows why on hover; the keyboard shortcut must
+                // not sneak past it.
+                if (lanAvailable === false) return;
                 lanBtn.disabled = true;
                 singleBtn.disabled = true;
                 setError("");
@@ -392,7 +498,7 @@
                 try {
                     data = await fetchShareLinks();
                 } catch (err) {
-                    lanBtn.disabled = false;
+                    if (lanAvailable !== false) lanBtn.disabled = false;
                     singleBtn.disabled = false;
                     setStatus("");
                     setError(err && err.message ? err.message : String(err));
@@ -421,7 +527,7 @@
                 const panelOpen = overlay.querySelector("#menu-lan-links").classList.contains("visible");
                 if (panelOpen) return;
                 if (e.key === "1") onSingleplayer();
-                if (e.key === "2") onLan();
+                if (e.key === "2") onLan(); // no-op while LAN is greyed out
                 if (e.key === "3") onMultiplayer();
             }
 
