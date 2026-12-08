@@ -12,7 +12,7 @@ merged server in *client* mode: it serves these assets and does not accept game
 connections of its own.
 """
 import socket, os, re, threading, mimetypes, json
-from flask import Response
+from flask import Response, send_file
 
 # The mod discovery walk is owned by the server package (it is the same walk
 # the server loader uses, so preloads inside modpacks are found identically).
@@ -101,13 +101,20 @@ def _inject_preload_scripts(html):
     scripts = _find_mod_preload_scripts()
     if not scripts:
         return html
+    # Preloads are page-relative, which is only correct where the page's own
+    # folder IS the asset root. Under the launcher the page is served at
+    # /lane/<token>/, so "connect_screen/preload.js" would be requested from the
+    # router as /lane/<token>/connect_screen/preload.js and die. Resolving
+    # against the base makes the URL absolute against the instance instead.
+    prefix = _url_base().rstrip("/")
     tags = []
     for path in scripts:
         # Path relative to MODS_DIR, e.g. "connect_screen/client_preload.js".
         # A preload inside a modpack resolves to "pack/nested_mod/preload.js"
         # and the catch-all route serves that relative path from MODS_DIR.
         rel = os.path.relpath(path, MODS_DIR).replace(os.sep, "/")
-        tags.append(f'<script src="{rel}"></script>')
+        src = f"{prefix}/{rel}" if prefix else rel
+        tags.append(f'<script src="{src}"></script>')
     block = "\n".join(tags)
     # Insert right after the <body> opening tag so preload scripts run before
     # the bootstrap scripts (which live at the end of <body>).
@@ -161,7 +168,16 @@ def _inject_base_path(html, base_path):
 
 
 def static_file(filename):
-    """Serve an engine file, falling back to the mods directory."""
+    """Serve an engine file, falling back to the mods directory.
+
+    Every path is handed to :func:`_serve_file`, which knows how to send
+    **arbitrary bytes**. That matters now that mods ship their own art: a mod
+    texture is a PNG, and a PNG cannot be decoded as text. Before this route
+    grew mod assets it was fine to open files with ``open(path, "r")`` — every
+    served file was ASCII JavaScript or CSS — but doing so for an image either
+    raised ``UnicodeDecodeError`` (a 500) or silently re-encoded the bytes and
+    produced an image the browser could not decode.
+    """
     # First check the engine's own files, then fall back to the mods directory.
     filepath = os.path.join(BASE_DIR, filename)
     if not os.path.isfile(filepath):
@@ -177,11 +193,133 @@ def static_file(filename):
                 return "Not found", 404
         else:
             return "Not found", 404
+    return _serve_file(filepath)
+
+
+def _serve_file(filepath):
+    """Send one file to the browser, byte-for-byte.
+
+    :param filepath: Absolute path to an existing regular file
+    :return: Flask response
+    """
     mimetype, _ = mimetypes.guess_type(filepath)
     if not mimetype:
-        mimetype = "text/plain"
-    with open(filepath, "r") as f:
-        return Response(f.read(), mimetype=mimetype)
+        # A mod may ship an extension Python does not know (a mesh format, a
+        # custom container). Guessing "text/plain" here would make the browser
+        # try to render binary bytes as text; octet-stream is the honest answer.
+        mimetype = "application/octet-stream"
+    # send_file streams the actual bytes and never decodes them. Passing
+    # mimetype explicitly keeps it from re-guessing differently than us, and
+    # conditional=True gives the client ETag/Last-Modified handling for free:
+    # the browser can ask "changed since <etag>?" and we answer 304 with no
+    # body. That is what makes a multi-megabyte texture cheap to reload.
+    response = send_file(filepath, mimetype=mimetype, conditional=True)
+    _apply_mod_asset_headers(filepath, response)
+    return response
+
+
+# -- Asset caching ---------------------------------------------------------------
+# Two different caching rules, chosen by WHERE the file came from:
+#
+#   - Engine files (client/scripts/*.js, styles.css) may be edited while the
+#     engine is running. They keep Flask's default (no long-lived cache), so a
+#     reload always picks up the new script.
+#
+#   - Mod files are assets: a texture or model is immutable for a given URL, and
+#     re-serving a 4 MB PNG on every reload (and on every reconnect) is exactly
+#     the cost that makes modded asset loading feel slow. They get a long,
+#     immutable max-age, with ETag revalidation still available.
+#
+# "immutable" is a promise, so the URL has to keep it: a mod that ships an
+# updated texture under the SAME name must change its URL (a ?v=... query, or
+# just a new filename). engine docs/mod_assets.md spells this contract out.
+MOD_ASSET_MAX_AGE = int(os.environ.get("PROTEAN_ASSET_MAX_AGE") or 604800)  # 7 days
+
+
+def _is_mod_asset(filepath):
+    """Return True if `filepath` resolves inside MODS_DIR."""
+    if not os.path.isdir(MODS_DIR):
+        return False
+    real_mods = os.path.realpath(MODS_DIR)
+    real_path = os.path.realpath(filepath)
+    return real_path.startswith(real_mods + os.sep)
+
+
+def _apply_mod_asset_headers(filepath, response):
+    """Give a mod asset a long, immutable cache lifetime.
+
+    :param filepath: Path being served
+    :param response: Flask response to add headers to
+    :return: True if the file is a mod asset (and the headers were applied)
+    """
+    if not _is_mod_asset(filepath):
+        return False
+    response.headers["Cache-Control"] = (
+        f"public, max-age={MOD_ASSET_MAX_AGE}, immutable"
+    )
+    return True
+
+
+# -- Mod asset URL resolution ----------------------------------------------------
+# This is the piece that makes a texture reference portable. A mod says
+# "textures/brick.png" and the engine turns that into a URL that works from ANY
+# page that will ever request it:
+#
+#   - served normally (no launcher)        -> "mymod/textures/brick.png"
+#   - served through a lane /lane/<tok>/   -> "/lane/<tok>/mymod/textures/brick.png"
+#
+# On a lane page the mod asset is NOT on that page's host: the page came from
+# the launcher's router, which owns /lane/<token>/ but never served this mod's
+# files. A page-relative URL would ask the router for "mymod/textures/brick.png"
+# and get nothing. Resolving against __PROTEAN_BASE sends the request to the
+# game instance that does serve it.
+#
+# `bundles` maps modID -> that mod's folder, so a mod that lives inside a modpack
+# (mods/pack/nested/path) still has a short, stable URL: from its modID, not its
+# disk layout. This is why the client never has to know where a mod is installed.
+def build_bundle_index():
+    """Map every installed mod's ID to its folder, relative to the mods root.
+
+    Built from the same discovery walk the loaders use, so a nested modpack mod
+    resolves exactly like a loose one. Disabled mods are included: their files
+    are still served by the catch-all route, so their assets resolve too (useful
+    for a game that ships mods switched off but wants their art preloaded).
+
+    :return: dict of modID -> "/"-separated relative path from MODS_DIR
+    """
+    index = {}
+    if not os.path.isdir(MODS_DIR):
+        return index
+    discovered, _packs, _warnings = discovery.discover_entries(MODS_DIR)
+    for manifest, mod_path in discovered:
+        mod_id = manifest.get("modID")
+        if not mod_id:
+            continue
+        rel = os.path.relpath(mod_path, MODS_DIR).replace(os.sep, "/")
+        index[mod_id] = rel
+    return index
+
+
+def bundle_asset_url(mod_id, rel_path, base_path=None):
+    """Build the URL a browser should request for one file inside a mod.
+
+    :param mod_id: The modID declared in the mod's manifest.json
+    :param rel_path: Path to the file, relative to the mod's own folder
+        (e.g. "textures/brick.png")
+    :param base_path: URL prefix of the page, defaults to PROTEAN_URL_BASE
+    :return: URL string, e.g. "/lane/tok-a1/mymod/textures/brick.png"
+    """
+    if base_path is None:
+        base_path = _url_base()
+    clean = rel_path.replace(os.sep, "/").lstrip("/")
+    folder = build_bundle_index().get(mod_id)
+    if folder is None:
+        # Unknown mod: still name a sensible path so the request 404s with a URL
+        # that shows what was asked for, rather than failing at build time.
+        folder = mod_id
+    prefix = base_path.rstrip("/")
+    path = f"{folder}/{clean}"
+    return f"{prefix}/{path}" if prefix else path
 
 
 # -- Route: client log WebSocket -------------------------------------------------
@@ -224,9 +362,10 @@ def attach(app, wSocket):
     Used by the merged server (`server/core.py`) so one process serves both the
     browser assets and the game WebSocket. The routes registered here are:
 
-      - ``GET /``                -> the frontend page, preloads injected
-      - ``GET /<path:filename>`` -> engine files, then mods directory
-      - ``WS  /clientlog``       -> browser console relay
+      - ``GET /``                    -> the frontend page, preloads injected
+      - ``GET /<path:filename>``     -> engine files, then mods directory
+      - ``GET /mods/bundles``        -> modID -> mod folder map (asset URLs)
+      - ``WS  /clientlog``           -> browser console relay
 
     The catch-all HTTP rule is registered last on purpose. Flask's URL map sorts
     by specificity, so the game server's own WebSocket routes (``/server``) and
@@ -244,8 +383,31 @@ def attach(app, wSocket):
     if "client_index" in app.view_functions:
         return
     app.add_url_rule("/", "client_index", index)
+    app.add_url_rule("/mods/bundles", "client_mod_bundles", mod_bundles)
     app.add_url_rule("/<path:filename>", "client_static", static_file)
     wSocket.route("/clientlog")(clientlog)
+
+
+def mod_bundles():
+    """Return ``{"bundles": {modID: "relative/folder"}}`` as JSON.
+
+    A mod's client script is eval()'d and never learns where its own folder is
+    on disk (that is deliberate: it is not the client's business, and in a
+    modpack the path is nothing like the mod's name). This endpoint is how
+    ``pAssetURL(modID, relPath)`` turns a declared reference into a URL without
+    hardcoding a layout.
+
+    The map is rebuilt per request rather than cached, for the same reason the
+    mod list is: it is a handful of small JSON reads compared to a texture
+    download, and a stale map after adding a mod is a far nastier bug than the
+    cost.
+
+    :return: JSON response
+    """
+    return Response(
+        json.dumps({"bundles": build_bundle_index()}),
+        mimetype="application/json",
+    )
 
 
 def attach_game_only(app):

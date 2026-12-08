@@ -62,6 +62,7 @@ nav:
       - wsRegistry: client_ws_registry.md
       - GameState: client_game_state.md
       - uiRegistry: client_ui_registry.md
+      - Mod Assets: mod_assets.md
   - Event Hooks: hooks.md
   - Example Mod: example_mod.md
   - Wire Protocol: wire_protocol.md

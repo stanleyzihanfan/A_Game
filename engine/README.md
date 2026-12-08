@@ -64,7 +64,7 @@ loads only the game's mods. The engine's `server`/`client` packages resolve
 from the engine root, so they work both standalone (`import server`) and when
 vendored (`import engine.server`).
 
-## Reference mod
+## Reference mods
 
 `mods/example_mod/` is a self-contained walkthrough of the modding API. It runs
 against a bare engine (no game content) because every handler is defensive — it
@@ -84,6 +84,11 @@ never assumes a scene, camera, or player exists. Read it top-to-bottom to see:
   `addToSendBuffer`, `readServerMessages`), and the `uiRegistry` API
   (`createView` + bound handle, `bindEvent`, `register_style`).
 
+`mods/example_assets/` shows how a mod ships and renders **its own art**: a
+textured 3D model driven by typed objects from the server, and a UI icon loaded
+by a preload script. It is the reference for `pAssetURL()` — see
+[Mod Assets](docs/mod_assets.md).
+
 The full API reference is in `docs/` (see
 [Documentation server](#documentation-server)).
 
@@ -96,12 +101,13 @@ server/          Backend engine (Flask + WebSocket + tick loop + mod loader)
   ws_registry.py Central op handler registry for mods
   mod_loader.py  Discovers and loads mods (dir controlled by PROTEAN_MODS_DIR)
 client/          Client asset server + browser frontend
-  launcher.py    Serves frontend.html, static files, and the /clientlog socket
+  launcher.py    Serves frontend.html, static files (incl. mod assets), /clientlog
   frontend.html  HTML page
   scripts/       Core JS (game_state.js, client_ws_registry.js, main.js, ...)
 launch_server.py Backend entry point
 launch_client.py Client entry point
-mods/            Reference mods (ships with mods/example_mod, a full API walkthrough)
+mods/            Reference mods: example_mod (API walkthrough), example_assets (art pipeline)
+tests/           Engine tests (stdlib unittest): test_mod_assets.py
 docs/            Modding API reference (built with MkDocs)
 ```
 
@@ -118,6 +124,19 @@ To write your own mod, start from `mods/example_mod/` — copy the folder, renam
 it, and edit the manifest + files. The example is self-contained and defensive,
 so it runs against a bare engine, and every registry/state API it uses is
 documented in `docs/`.
+
+## Tests
+
+Engine behaviour is covered by stdlib `unittest` (no extra dependencies):
+
+```bash
+python3 tests/test_mod_assets.py
+```
+
+`test_mod_assets.py` covers mod asset serving — binary files arrive byte-for-byte,
+`Cache-Control`/ETag/304 behaviour, path-traversal rejection, the `modID ->
+folder` bundle map, and lane-prefixed asset URLs — plus that the shipped
+`mods/example_assets` is discoverable and its art is valid PNG.
 
 ## Documentation server
 

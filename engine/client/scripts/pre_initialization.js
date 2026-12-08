@@ -219,6 +219,108 @@ function loadScriptSequential(srcList) {
     })), Promise.resolve());
 }
 
+// -- Mod assets (textures, models, audio) ----------------------------------------
+// A mod ships its art as ordinary files inside its own folder. The engine
+// serves those files over HTTP (the catch-all route in client/launcher.py), so
+// the only thing a mod's client code needs is to turn a reference like
+// "textures/brick.png" into a URL the browser can fetch.
+//
+// Why not just write a literal URL? Two reasons, both real bugs otherwise:
+//
+//   1. On a launcher-served page (the URL is /lane/<token>/) the mod's file is
+//      NOT on the page's own host — the router owns /lane/<token>/ but never
+//      served this mod. A page-relative "mymod/tex.png" would ask the router and
+//      get nothing. Resolving against __PROTEAN_BASE points at the right place.
+//   2. Mods can live inside a modpack, so their folder path isn't their name.
+//      `pAssetURL(modID, path)` asks the server where that mod actually is.
+//
+// The bundle map is fetched ONCE per page load and shared by every mod.
+let bundleMapPromise = null;
+
+/**
+ * Return the URL prefix this page is served under ("" or "/lane/<token>").
+ * @returns {string}
+ */
+function proteanBasePath() {
+    return (window.__PROTEAN_BASE || "").replace(/\/+$/, "");
+}
+
+/**
+ * Build a page URL from an already-known relative path.
+ * @param {string} relPath  Path relative to whatever serves this page
+ * @returns {string}
+ */
+function proteanURL(relPath) {
+    const clean = String(relPath).replace(/^\/+/, "");
+    const base = proteanBasePath();
+    return base ? `${base}/${clean}` : clean;
+}
+
+/**
+ * Resolve a file inside a mod to a URL the browser can fetch.
+ *
+ * Examples (assuming modID "example_assets" holding "textures/crate.png"):
+ *
+ *   served at http://127.0.0.1:8001/
+ *     pAssetURL("example_assets", "textures/crate.png")
+ *       -> "example_assets/textures/crate.png"
+ *
+ *   served through the launcher at http://host:8000/lane/calm-otter-a3f2/
+ *     pAssetURL("example_assets", "textures/crate.png")
+ *       -> "/lane/calm-otter-a3f2/example_assets/textures/crate.png"
+ *
+ * An absolute URL (http://, https://, //, or data:) is returned untouched, so a
+ * mod may point at a CDN if it really wants to. Relative paths are always
+ * resolved against the page, never against the current directory — a mod must
+ * not have to know which HTML page is running.
+ *
+ * @param {string} modID    The modID from that mod's manifest.json
+ * @param {string} relPath  Path to the file, relative to the mod's own folder
+ * @returns {Promise<string>} Resolves to the URL. Never rejects: an unknown mod
+ *          still yields a URL, which 404s visibly instead of failing silently.
+ */
+function pAssetURL(modID, relPath) {
+    const path = String(relPath == null ? "" : relPath).replace(/^\/+/, "");
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(path)) return Promise.resolve(path);
+    if (!bundleMapPromise) {
+        // Resolve through the page's own origin so this works under a lane
+        // prefix too. A failed fetch leaves an empty map: URLs then fall back
+        // to "<modID>/<path>", which is correct for a loose (unpacked) mod.
+        bundleMapPromise = fetch(proteanURL("mods/bundles"), { cache: "no-store" })
+            .then(r => r.ok ? r.json() : { bundles: {} })
+            .catch(() => ({ bundles: {} }));
+    }
+    return bundleMapPromise.then(map => {
+        const folder = (map && map.bundles && map.bundles[modID]) || modID;
+        return proteanURL(`${folder}/${path}`);
+    });
+}
+
+/**
+ * Load a texture and register it with THREE's texture cache.
+ *
+ * This is only a thin convenience over THREE.TextureLoader. The important part
+ * is that it returns the *shared* texture instance for a given URL, so ten
+ * objects that use "brick.png" download it once and share one GPU upload.
+ *
+ * @param {string} url  Absolute or page-relative texture URL
+ * @param {THREE.TextureLoader} [loader]  Optional shared loader instance
+ * @returns {THREE.Texture} The texture (image arrives asynchronously)
+ */
+function pLoadTexture(url, loader) {
+    const texLoader = loader || window.__proteanTextureLoader ||
+        (window.__proteanTextureLoader = new THREE.TextureLoader());
+    // THREE.TextureLoader caches by URL internally, so this is already
+    // deduplicated; we keep one shared instance for the same reason.
+    return texLoader.load(url);
+}
+
+// Expose on window so streamed mod scripts (eval'd) can reach them.
+window.proteanBasePath = proteanBasePath;
+window.proteanURL = proteanURL;
+window.pAssetURL = pAssetURL;
+window.pLoadTexture = pLoadTexture;
+
 // -- Globals shared across scripts -----------------------------------------------
 // These stay as top-level let/const so later classic <script> tags can see
 // them as bare identifiers, same pattern as before.

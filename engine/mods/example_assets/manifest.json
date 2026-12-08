@@ -1,0 +1,14 @@
+{
+    "modID": "example_assets",
+    "namespace": "example_assets",
+    "name": "Example Assets",
+    "version": "0.1.0",
+    "description": "Shows how a mod ships and renders its own textures: a server-computed list of typed world objects (a crate model and a player model) resolved to PNGs on the client via pAssetURL, plus a UI icon loaded by a client_preload script",
+    "author": "Protean-Engine",
+    "backend_py": "main.py",
+    "client_js": "client.js",
+    "client_preload_js": "client_preload.js",
+    "dependencies": [],
+    "optional_dependencies": [],
+    "incompatibilities": []
+}

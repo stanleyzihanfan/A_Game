@@ -22,7 +22,8 @@ everything below is same-origin. A single process exposes:
 | Path | Kind | Purpose |
 |---|---|---|
 | `/` | HTTP | The browser page, with mod preload scripts injected |
-| `/<path:filename>` | HTTP | Engine files, then the mods directory |
+| `/<path:filename>` | HTTP | Engine files, then the mods directory (binary-safe: PNGs, GLBs, audio are served byte-for-byte) |
+| `/mods/bundles` | HTTP | JSON `modID -> mod folder` map, used by `pAssetURL()` to build mod asset URLs |
 | `/server` | WebSocket | The game protocol (this document). **Host mode only** |
 | `/clientlog` | WebSocket | Browser console relay to the launching terminal |
 | `/mod_status` | HTTP | JSON mod load report (`errors`, `warnings`, `loaded`, `mode`) so the browser can display startup failures |
@@ -31,6 +32,15 @@ everything below is same-origin. A single process exposes:
 Because `/server` lives on the same origin as the page, the client derives the
 game URL from `location.host` — there is no second port to discover and no
 cross-origin WebSocket.
+
+### Mod assets travel over HTTP, not over this socket
+
+Textures, models and other art are **not** part of the wire protocol below. A
+mod's files are served as ordinary HTTP from the mods directory, and the client
+resolves them with `pAssetURL(modID, path)`. Sync messages carry *which* type an
+object is and *where* it is — never its pixels. See
+[Mod Assets](mod_assets.md) for the full explanation, including the caching and
+`?v=` versioning rules.
 
 ## Handshake sequence
 

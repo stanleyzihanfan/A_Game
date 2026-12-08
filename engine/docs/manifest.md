@@ -143,7 +143,22 @@ at via `PROTEAN_MODS_DIR`), injects a `<script src="...">` tag for it right afte
 directory. The mod should register a provider on `window` (e.g.
 `window.connectScreenProvider`) that the bootstrap can call at load time.
 
+The injected `src` is made absolute against the page's base when the page is
+served under a launcher lane (`/lane/<token>/`), so a preload also loads on a
+launcher-served page rather than only on a directly-served one.
+
+A preload runs **before** `pre_initialization.js`, so engine helpers such as
+`pAssetURL()` do not exist yet when it starts. Poll briefly for them rather than
+assuming they are there — see `mods/example_assets/client_preload.js`.
+
 - **Absent or empty string** → no preload script is injected.
+
+### Asset files — no field needed
+
+Textures, models, UI images and audio are **not declared in the manifest**. Any
+file a mod ships is served from its own folder by the client asset server, and
+the client resolves it with `pAssetURL("<modID>", "relative/path")`. See
+[Mod Assets](mod_assets.md).
 - If the field is set but the file is missing, the client asset server prints a
   warning.
 - The manifest's `enabled` flag is respected: a disabled mod's preload script is
