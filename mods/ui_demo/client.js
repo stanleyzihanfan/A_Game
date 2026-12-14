@@ -66,14 +66,14 @@ hud.on("[data-toggle]", "click", uiRegistry.bindEvent("hud_toggle"));
 // -- Live update from game state (core:tick) ------------------------------------
 // update() runs inside the captured namespace, so unqualified get_el/set calls
 // are safe. We refresh the speed readout each tick.
-wsRegistry.register_handler("core:tick", function (gameState) {
+wsRegistry.register_handler("core:tick", function (gameState, wsRegistry) {
     const speed = gameState.get(["core:playerData", "speed"], 8);
     hud.set("[data-mod]", `ui_demo (speed ${speed})`);
 }, "tick_ui");
 
 // -- Client-side disconnect cleanup ----------------------------------------------
 // When the game socket closes, tear down the HUD and drop the injected styles.
-wsRegistry.register_handler("core:on_disconnect", function () {
+wsRegistry.register_handler("core:on_disconnect", function (gameState, wsRegistry) {
     hud.unmount();
     uiRegistry.clearStyles();
     console.log("[ui_demo] cleaned up on disconnect.");

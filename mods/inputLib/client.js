@@ -691,7 +691,7 @@ if (!IS_TOUCH) {
     // touch touchView/touchLink there.
     wsRegistry.register_handler(
         "core:on_disconnect",
-        () => teardownTouch(),
+        (gameState, wsRegistry) => teardownTouch(),
         "touch_cleanup",
     );
 }

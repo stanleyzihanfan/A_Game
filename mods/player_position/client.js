@@ -13,14 +13,14 @@
  */
 
 // Apply yaw and pitch to the Three.js camera
-function update_camera_rotation(gameState) {
+function update_camera_rotation(gameState, wsRegistry) {
     camera.rotation.order = "YXZ";
     camera.rotation.y = gameState.get(["core:playerData", "yaw"]);
     camera.rotation.x = gameState.get(["core:playerData", "pitch"]);
 }
 
 // Collect held-movement keys and current yaw/speed into the send buffer
-function update_player_move_data(gameState) {
+function update_player_move_data(gameState, wsRegistry) {
     const moveState = {};
     moveState.yaw = gameState.get(["core:playerData", "yaw"]);
     moveState.pitch = gameState.get(["core:playerData","pitch"]);
@@ -35,7 +35,7 @@ function update_player_move_data(gameState) {
 }
 
 // Apply authoritative position data sent back from the server
-function update_player_position(gameState) {
+function update_player_position(gameState, wsRegistry) {
     for (const playerposdata of gameState.readServerMessages("grid_pos")) {
         const grid=window.scene.getObjectByName("gridFloor");
         grid.position.x=-playerposdata["x"];
@@ -44,7 +44,7 @@ function update_player_position(gameState) {
     }
 }
 
-function initialize_player_position(gameState){
+function initialize_player_position(gameState, wsRegistry){
     for (const playerPosData of gameState.readServerMessages("pos")) {
         camera.position.x = 0;
         camera.position.y = 0;

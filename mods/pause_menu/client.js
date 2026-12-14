@@ -201,7 +201,7 @@
     // -- Server state -----------------------------------------------------------
     // The server broadcasts core-level pause state each tick; mirror it so the
     // button label and the on-screen badge are always truthful.
-    function onTick(gamestate) {
+    function onTick(gamestate, wsRegistry) {
         const seen = gamestate.readServerMessages("isPaused");
         if (seen.length) {
             isPaused = !!seen[seen.length - 1];

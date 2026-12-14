@@ -1,3 +1,3 @@
-function receiveRelObj(gameState){
+function receiveRelObj(gameState, wsRegistry){
     
 }
