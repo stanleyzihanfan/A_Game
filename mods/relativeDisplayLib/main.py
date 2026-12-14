@@ -1,3 +1,12 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Type-only: never executed, so the mod stays decoupled from the engine
+    # at runtime (the loader injects nothing; this is purely for the editor).
+    from engine.server.game_state import GameState
+
 def initialize(gamestate,registry):
     gamestate.initialize(["objects"],[])
     gamestate.initialize(["relObjs"],[])
@@ -13,7 +22,7 @@ def calculateRelative(gamestate,registry):
         tmp["y"]=i["y"]-playerPos["y"]
         tmp["z"]=i["z"]-playerPos["z"]
         relObj.append(tmp)
-    gamestate.set("relObjs")
+    gamestate.set(["relObjs"],relObj)
 
 def sentToClient(gamestate,registry):
     gamestate.add_to_client_sync("displayObj")
