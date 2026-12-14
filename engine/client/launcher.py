@@ -18,6 +18,9 @@ from flask import Response, send_file
 # the server loader uses, so preloads inside modpacks are found identically).
 # Imported as a sibling top-level package: the engine root is on sys.path.
 from server import discovery
+# Span lines relayed from the browser with the same colours the server uses.
+from server import logging_utils as LOGGING
+from server.logging_utils import warn
 
 # -- Paths & global state --------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # engine root
@@ -70,7 +73,7 @@ def _find_mod_preload_scripts():
         return scripts
     discovered, _packs, warnings = discovery.discover_entries(MODS_DIR)
     for warning in warnings:
-        print(f"\x1b[33m  {warning}\033[0m")
+        warn("  {}", warning)
     for manifest, mod_path in discovered:
         # Respect the same disabled flag the server mod loader uses.
         if not manifest.get("enabled", True):
@@ -80,7 +83,7 @@ def _find_mod_preload_scripts():
             continue
         preload_path = os.path.join(mod_path, preload)
         if not os.path.isfile(preload_path):
-            print(f"\x1b[33m  client_preload_js '{preload}' not found for mod '{manifest.get('modID')}'\033[0m")
+            warn("  client_preload_js '{}' not found for mod '{}'", preload, manifest.get("modID"))
             continue
         scripts.append(preload_path)
     return scripts
@@ -345,10 +348,15 @@ def clientlog(ws):
             tag = f"[Client #{playerName}]" if playerName is not None else "[Client]"
             line = " ".join(str(a) for a in args)
 
+            # Relay only. The line already carries the browser's own timestamp
+            # (formatCustom in scripts/initialization.js), so it is printed
+            # directly rather than through server.logging_utils.log(), which
+            # would prepend a second one. Colours come from the shared constants
+            # so a browser error and a server error look identical here.
             if level == "warn":
-                print(f"\033[33m{timestamp} {tag} {line}\033[0m")
+                print(f"{LOGGING.COLOR_WARN}{timestamp} {tag} {line}{LOGGING.RESET}")
             elif level == "error":
-                print(f"\x1b[38;2;255;0;0m{timestamp} {tag} {line}\033[0m")
+                print(f"{LOGGING.COLOR_ERROR}{timestamp} {tag} {line}{LOGGING.RESET}")
             else:
                 print(f"{timestamp} {tag} {line}")
     finally:

@@ -38,6 +38,9 @@ from .ws_registry import Registry
 from .game_state import GameState
 from .mod_loader import load_mods, ModpackError
 from . import discovery
+# Logging helpers live in their own module so siblings (ws_registry, instances,
+# mod_loader) can use them without importing this module and cycling.
+from .logging_utils import log, warn, error
 # The client asset server is a sibling top-level package (`client`), because the
 # engine root is what goes on sys.path — not the engine's parent — so a
 # package-relative "..client" import would climb above the top-level package.
@@ -98,17 +101,25 @@ DEFAULT_TICK_RATE = 0.05              # seconds per game tick
 load_report = {"errors": [], "warnings": [], "loaded": [], "packs": [], "mode": server_mode}
 
 
+# -- Terminal logging ----------------------------------------------------------
+# Bare print() stays the server's logging primitive (see logging_utils for why),
+# and the log/warn/error helpers imported above add the timestamp and severity
+# colour a bare print cannot express.
 def _record(message, kind="error"):
-    """Record a startup problem and echo it to the terminal.
+    """Record a startup problem, echo it to the terminal, and keep it for the UI.
+
+    The echo goes through the logging helpers so startup lines carry a timestamp;
+    the record is what the menu reads back over the load-report endpoint, so a mod
+    that failed to load is visible in the browser and not only in the terminal.
 
     :param message: Human-readable description
     :param kind: "error" (something did not load) or "warning" (loaded, degraded)
     """
     if kind == "error":
-        print(f"\x1b[31m  {message}\033[0m")
+        error(message)
         load_report["errors"].append(message)
     else:
-        print(f"\x1b[33m  {message}\033[0m")
+        warn(message)
         load_report["warnings"].append(message)
 
 
@@ -207,7 +218,7 @@ def _send_mod_scripts(ws):
             continue
         js_path = os.path.join(manifest["_mod_path"], client_js)
         if not os.path.isfile(js_path):
-            print(f"\x1b[33m  client.js '{client_js}' not found for mod '{manifest['modID']}'\033[0m")
+            warn("  client.js '{}' not found for mod '{}'", client_js, manifest["modID"])
             continue
         with open(js_path, "r") as f:
             src = f.read()
@@ -235,7 +246,7 @@ def _drop_connection(playerName, reason="stale"):
     entry = active_connections.pop(playerName, None)
     if entry is None:
         return
-    print(f"\033[33mDropping {reason} connection for {playerName}\033[0m")
+    warn("Dropping {} connection for {}", reason, playerName)
     try:
         entry["socket"].close(1001, f"Superseded ({reason})")
     except Exception:
@@ -323,11 +334,11 @@ def server(ws):
             return
         data = decode(data)
         if data["op"] != "init":
-            print("\033[33mA client attempted to connect but failed to send player data. Connection terminated.\033[0m")
+            warn("A client attempted to connect but failed to send player data. Connection terminated.")
             ws.close(1002, "Server did not receive initial player data")
             return
         if "playerName" not in data or "psw" not in data:
-            print("\033[33mA client attempted to connect but sent invalid player data. Connection terminated.\033[0m")
+            warn("A client attempted to connect but sent invalid player data. Connection terminated.")
             ws.close(1003, "Server received invalid player data")
             return
 
@@ -372,7 +383,8 @@ def server(ws):
             connect_decision = game_state.get(["core:connect_request"])
             game_state.set(["core:connect_request"], None)
         if connect_decision["approved"] is False:
-            print(f"\033[33mPlayer {playerName} connection rejected: {connect_decision.get('reason', 'Unknown reason')}\033[0m")
+            warn("Player {} connection rejected: {}", playerName,
+                 connect_decision.get("reason", "Unknown reason"))
             ws.close(connect_decision.get("code") or 1002, connect_decision.get("reason") or "Connection rejected")
             return
         # -- Handshake step 3: stream mod client scripts ----------------------
@@ -524,7 +536,7 @@ def start_tick(interval=DEFAULT_TICK_RATE):
 
         if isPaused != PAUSED:
             PAUSED = isPaused
-            print("\033[33mGame paused (tickRate 0)\033[0m" if isPaused else "\033[33mGame resumed\033[0m")
+            warn("Game paused (tickRate 0)" if isPaused else "Game resumed")
 
         if isPaused:
             # Drop accumulated time so resume doesn't burst, and keep serving
@@ -631,7 +643,7 @@ def _safe_send(connection, payload, playerName=None):
         sock.send(payload)
         return True
     except Exception as e:
-        print(f"\033[33mSend to {playerName or '?'} failed ({e}); dropping connection\033[0m")
+        warn("Send to {} failed ({}); dropping connection", playerName or "?", e)
         try:
             sock.close()
         except Exception:
@@ -863,11 +875,11 @@ def serve(port, host="127.0.0.1", chunk_prefix=None):
         _install_prefixed_print(chunk_prefix)
     try:
         start(mode="host", port=port, host=host, serve_assets=True)
-        print(f"Game instance ready at http://{host}:{port}/")
+        log("Game instance ready at http://{}:{}/", host, port)
     except ModpackError as e:
         # A malformed mods tree is a config mistake, not a crash. Say so plainly;
         # the supervisor sees the child exit and reports the game as gone.
-        print(f"\n\x1b[31mMod tree error:\x1b[0m\n{e}", file=sys.stderr)
+        error("Mod tree error:\n{}", e, file=sys.stderr)
         raise
     # Block forever. The supervisor kills this process to shut the instance
     # down; there is no in-process teardown race to manage.
@@ -877,10 +889,18 @@ def serve(port, host="127.0.0.1", chunk_prefix=None):
 def _install_prefixed_print(prefix):
     """Replace builtins.print so every line is tagged with `prefix`.
 
+    This deliberately does *nothing but* tag and flush. Timestamps and colour
+    belong to the :func:`log` / :func:`warn` / :func:`error` helpers, because
+    they are expressible at the call site; tagging is not, since a mod's own
+    print() calls and the mod loader's output all have to stay attributable
+    across concurrent instances. Keeping the two concerns apart also means a
+    relayed client line is never double-stamped or mis-coloured.
+
     Only the first line of each call is tagged; continuation lines and in-place
     writes are passed through so formatted output (the \r-style status lines some
-    tools use) is not mangled. This is process-global, which is correct here: the
-    whole process is one instance.
+    tools use) is not mangled. Keyword arguments are forwarded unchanged so
+    ``file=sys.stderr`` behaves normally. This is process-global, which is
+    correct here: the whole process is one instance.
 
     :param prefix: Short tag, e.g. "lane-3"
     """

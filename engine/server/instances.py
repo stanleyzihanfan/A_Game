@@ -42,6 +42,7 @@ import os, sys, socket, signal, threading, time, secrets, json, queue, select
 from urllib.parse import urlsplit
 
 from . import netinfo
+from .logging_utils import warn
 
 # -- Name generation -----------------------------------------------------------
 # Instance tokens are player-facing (they travel in a shared link), so they are
@@ -232,7 +233,7 @@ class InstanceManager:
             try:
                 self.reap()
             except Exception as e:
-                print(f"\x1b[33m[instances] reaper error: {e}\x1b[0m")
+                warn("[instances] reaper error: {}", e)
 
     def reap(self):
         """Kill and forget every dead or idle instance.
@@ -255,8 +256,7 @@ class InstanceManager:
                 self._instances.pop(inst.token, None)
                 if inst.alive():
                     self._kill(inst.pid)
-                print(f"\x1b[33m[instances] reclaimed {inst.token} ({why})"
-                      f" — {self._active_summary()}\x1b[0m")
+                warn("[instances] reclaimed {} ({}) — {}", inst.token, why, self._active_summary())
 
     def stop_all(self):
         """Kill every instance. Called on launcher shutdown."""
@@ -267,8 +267,8 @@ class InstanceManager:
         for token, pid in pids:
             self._kill(pid)
         if pids:
-            print(f"\x1b[33m[instances] stopped {len(pids)} game"
-                  f"{'' if len(pids) == 1 else 's'}; {self._active_summary()}\x1b[0m")
+            warn("[instances] stopped {} game{}; {}", len(pids),
+                 "" if len(pids) == 1 else "s", self._active_summary())
 
     @staticmethod
     def _kill(pid):

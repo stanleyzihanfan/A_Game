@@ -1,5 +1,6 @@
 import traceback
 from .game_state import GameState
+from .logging_utils import warn, error
 
 # -- Central op handler registry ------------------------------------------------
 # Replaces the wsDispatch dict in the original backend.py. Mods call
@@ -96,7 +97,7 @@ class Registry:
             handlerName=f"_lambda_{id(func)}"
         # Warn if another handler with same name already exists
         if handlerName in self._handlers[op]:
-            print(f"\033[33m    [WARN] Handler {handlerName} already registered under {op}, overwriting!\033[0m")
+            warn("Handler {} already registered under {}, overwriting!", handlerName, op)
         # Register function in _handlers
         self._handlers[op][handlerName]={"func":func,"namespace":handlerNamespace}
         print(f"    New handler {handlerName} registered under {op}.")
@@ -198,7 +199,7 @@ class Registry:
                 try:
                     func(gameState,self)
                 except Exception as e:
-                    print(f"\x1b[31mHandler '{handlerName}' under '{op}' failed:\033[0m")
+                    error("Handler '{}' under '{}' failed:", handlerName, op)
                     traceback.print_exc()
                     e.add_note("Handled")
                     raise

@@ -22,6 +22,7 @@ The textures are NOT declared here. A mod's files are served from its own folder
 by the asset server (client/launcher.py), and the client resolves them with
 pAssetURL(modID, path). Nothing in this file needs to know a file exists.
 """
+from __future__ import annotations
 
 # -- The objects this mod puts in the world -------------------------------------- 
 # "type" is the contract with the client: the renderer looks it up in a table of
@@ -40,7 +41,48 @@ OBJECTS = [
 SPIN_PERIOD = 12.0
 
 
-def initialize(gamestate, registry):
+# -- Logging -------------------------------------------------------------------
+# The engine's terminal logging helpers, imported for real (not under
+# TYPE_CHECKING) so they are usable at runtime. They add a timestamp and a
+# severity colour matching the client's console.log/warn/error.
+#
+#   log(...)    plain
+#   warn(...)   yellow — degraded, still running
+#   error(...)  red    — failed
+#
+# `level` is keyword-only, so a format argument can never be mistaken for a
+# level. Colour a message with no placeholder arguments via the keyword form —
+# or just use warn()/error(), which is what the code below does:
+#
+#   warn("texture missing")                    # yellow, no args
+#   log("missing: {}", rel, level="warn")      # yellow, interpolated
+#
+# The mod loader puts the engine root on sys.path before loading mods, so this
+# always resolves. Relying on it is a deliberate, accepted coupling: terminal
+# output is basic enough that this helper is not expected to move.
+from server.logging_utils import log, warn, error
+
+# -- Editor-only typing for the modding API ------------------------------------
+# Mod files are loaded by the mod loader with importlib (server/mod_loader.py).
+# The annotations below are for the editor only — they enable Ctrl+click ("Go to
+# Definition") on gamestate.get / .set / .initialize and the docstring hovers.
+#
+#   * `from __future__ import annotations` at the TOP of this file (required,
+#     and it must be the first statement) stores annotations as strings, so
+#     they are never evaluated at runtime.
+#   * `if TYPE_CHECKING:` is False at runtime, so these imports never execute
+#     -> zero runtime cost, no cycle, editor-only.
+#
+# Only the typing imports are gated this way; the logging import above is a real
+# runtime import because the mod actually calls those helpers.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from engine.server.game_state import GameState
+    from engine.server.ws_registry import Registry
+
+
+def initialize(gamestate: GameState, registry: Registry) -> None:
     """Seed the state keys this mod owns.
 
     Unqualified keys are auto-namespaced to "example_assets:", so another mod
@@ -50,7 +92,7 @@ def initialize(gamestate, registry):
     gamestate.initialize(["elapsed"], 0.0)
 
 
-def on_tick(gamestate, registry):
+def on_tick(gamestate: GameState, registry: Registry) -> None:
     """Advance the animation clock.
 
     The objects themselves are static; only their yaw changes. In a real mod this
@@ -65,7 +107,7 @@ def on_tick(gamestate, registry):
     gamestate.set(["elapsed"], elapsed + max(tick_rate, 0.0), True)
 
 
-def send_display(gamestate, registry):
+def send_display(gamestate: GameState, registry: Registry) -> None:
     """Build this player's display payload.
 
     Runs once per client per tick, inside "core:calculate_client_display". The
@@ -94,7 +136,7 @@ def send_display(gamestate, registry):
     })
 
 
-def report_assets(gamestate, registry):
+def report_assets(gamestate: GameState, registry: Registry) -> None:
     """Log the art this mod expects, once at startup.
 
     This is the "validate your own paths" half of the pattern. Because a mod's
@@ -110,12 +152,14 @@ def report_assets(gamestate, registry):
     for rel in ("textures/crate.png", "ui/example_icon.png"):
         path = os.path.join(mod_dir, *rel.split("/"))
         if os.path.isfile(path):
-            print(f"  [example_assets] asset present: {rel} ({os.path.getsize(path)} bytes)")
+            log("  [example_assets] asset present: {} ({} bytes)", rel, os.path.getsize(path))
         else:
-            print(f"  \x1b[33m[example_assets] asset MISSING: {rel} — the client will show a placeholder\x1b[0m")
+            # `warn` is the no-fuss way to colour a line; the spelled-out
+            # equivalent is log(msg, level="warn").
+            warn("  [example_assets] asset MISSING: {} — the client will show a placeholder", rel)
 
 
-def register(registry):
+def register(registry: Registry) -> None:
     registry.register_handler("core:on_mods_loaded", initialize, "init")
     registry.register_handler("core:on_mods_loaded", report_assets, "report_assets")
     registry.register_handler("core:tick", on_tick, "tick_clock")

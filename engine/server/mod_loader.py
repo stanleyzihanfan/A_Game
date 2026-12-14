@@ -24,6 +24,7 @@ import os, json, importlib.util, re
 
 from . import discovery
 from .discovery import ModpackError
+from .logging_utils import warn, error
 
 class ModIncompatibilityError(Exception):
     """Raised when two loaded mods declare an incompatibility.
@@ -343,17 +344,17 @@ def _resolve_scheme(manifest, mods_dir=MODS_DIR):
                 spec.loader.exec_module(module)
                 scheme = getattr(module, "scheme", None) or getattr(module, "version_scheme", None)
                 if scheme is None:
-                    print(f"\x1b[33m  Mod '{manifest['modID']}' version_scheme file '{raw}' has no 'scheme' object, using default\033[0m")
+                    warn("  Mod '{}' version_scheme file '{}' has no 'scheme' object, using default", manifest["modID"], raw)
                     return _PEP440Scheme
                 return scheme
             except Exception as e:
-                print(f"\x1b[33m  Mod '{manifest['modID']}' version_scheme file '{raw}' failed to load ({e}), using default\033[0m")
+                warn("  Mod '{}' version_scheme file '{}' failed to load ({}), using default", manifest["modID"], raw, e)
                 return _PEP440Scheme
-        print(f"\x1b[33m  Mod '{manifest['modID']}' version_scheme file '{raw}' not found, using default\033[0m")
+        warn("  Mod '{}' version_scheme file '{}' not found, using default", manifest["modID"], raw)
         return _PEP440Scheme
     # Otherwise treat it as a scheme name.
     if raw not in _VERSION_SCHEMES:
-        print(f"\x1b[33m  Mod '{manifest['modID']}' has unknown version_scheme '{raw}', using default\033[0m")
+        warn("  Mod '{}' has unknown version_scheme '{}', using default", manifest["modID"], raw)
         return _PEP440Scheme
     return _VERSION_SCHEMES[raw]
 
@@ -442,18 +443,18 @@ def _parse_dependency_list(raw, modID, field, drop_self=True):
     if raw is None:
         return {}
     if not isinstance(raw, list):
-        print(f"\x1b[33m  Mod '{modID}' has a non-list '{field}' field, treating it as none\033[0m")
+        warn("  Mod '{}' has a non-list '{}' field, treating it as none", modID, field)
         return {}
     result = {}
     for entry in raw:
         try:
             other, spec = _parse_dependency_entry(entry, modID, field)
         except ValueError as e:
-            print(f"\x1b[33m  {e}, ignoring it\033[0m")
+            warn("  {}, ignoring it", e)
             continue
         if other == modID:
             if drop_self:
-                print(f"\x1b[33m  Mod '{modID}' lists itself in '{field}', ignoring that entry\033[0m")
+                warn("  Mod '{}' lists itself in '{}', ignoring that entry", modID, field)
                 continue
         result[other] = spec
     return result
@@ -591,7 +592,7 @@ def _load_order(manifests):
                 elif not _version_matches(dep_spec, versions[dep], schemes[dep]):
                     unavailable.append(f"{dep} (requires {dep_spec}, found {versions[dep]})")
             if unavailable:
-                print(f"\x1b[33m  Skipping mod '{modID}': depends on unavailable mod(s) {unavailable}\033[0m")
+                warn("  Skipping mod '{}': depends on unavailable mod(s) {}", modID, unavailable)
                 loadable.discard(modID)
                 changed = True
 
@@ -611,7 +612,7 @@ def _load_order(manifests):
                 # Absent (missing / disabled / itself skipped): optional, so skip.
                 continue
             if not _version_matches(dep_spec, versions[dep], schemes[dep]):
-                print(f"\x1b[33m  Mod '{modID}' has optional dependency '{dep}' at version {versions[dep]}, expected {dep_spec}; not relying on it\033[0m")
+                warn("  Mod '{}' has optional dependency '{}' at version {}, expected {}; not relying on it", modID, dep, versions[dep], dep_spec)
                 continue
             edges.add(dep)
         order_deps[modID] = edges
@@ -643,7 +644,7 @@ def _load_order(manifests):
             for group in sorted(_cycle_groups(remaining, order_deps)):
                 key = frozenset(group)
                 if key not in reported_cycles:
-                    print(f"\x1b[33m  Dependency cycle detected among: {group}; loading in alphabetical order\033[0m")
+                    warn("  Dependency cycle detected among: {}; loading in alphabetical order", group)
                     reported_cycles.add(key)
             modID = sorted(remaining)[0]
         order.append(modID)
@@ -733,7 +734,7 @@ def load_mods(registry, game_state=None):
     # duplicate modID rather than letting a later entry silently win.
     discovered, packs, warnings = discovery.discover_entries(MODS_DIR)
     for warning in warnings:
-        print(f"\x1b[33m  {warning}\033[0m")
+        warn("  {}", warning)
     for pack_path in packs:
         print(f"Modpack: {os.path.relpath(pack_path, MODS_DIR)}")
 
@@ -748,13 +749,13 @@ def load_mods(registry, game_state=None):
         # (A disabled *modpack* never reaches here — discovery stops descending
         # at it, so its whole branch is absent from `discovered`.)
         if not manifest.get("enabled", True):
-            print(f"\x1b[33mMod '{os.path.basename(mod_path)}' is disabled in manifest, skipping\033[0m")
+            warn("Mod '{}' is disabled in manifest, skipping", os.path.basename(mod_path))
             continue
 
         try:
             manifest["_namespace"] = _get_namespace(manifest)
         except ValueError as e:
-            print(f"\x1b[31m  {e}, skipping\033[0m")
+            error("  {}, skipping", e)
             continue
         manifests[manifest["modID"]] = manifest
 
@@ -786,7 +787,7 @@ def load_mods(registry, game_state=None):
             if backend_py:
                 py_path = os.path.join(mod_path, backend_py)
                 if not os.path.isfile(py_path):
-                    print(f"\x1b[33m  main.py '{backend_py}' not found for mod '{modID}'\033[0m")
+                    warn("  main.py '{}' not found for mod '{}'", backend_py, modID)
                 else:
                     # Dynamically import the mod's main.py without polluting
                     # sys.modules — use modID as the module name.
@@ -796,7 +797,7 @@ def load_mods(registry, game_state=None):
 
                     # Every backend mod must expose a register(registry) function
                     if not hasattr(module, "register"):
-                        print(f"\x1b[33m  Mod '{modID}' has no register() function\033[0m")
+                        warn("  Mod '{}' has no register() function", modID)
                     else:
                         module.register(registry)
                     print(f"  Backend registered: {backend_py}")
