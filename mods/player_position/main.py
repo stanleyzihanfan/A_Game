@@ -10,22 +10,42 @@ prefixed with it at load time — e.g. "movement_handler" becomes
 "player_position:movement_handler". Core keys ("core:...") are always
 explicitly qualified and pass through untouched.
 """
+from __future__ import annotations
+
 import math
+
+# -- Editor-only typing for the modding API ------------------------------------
+# Mod files are loaded by the mod loader with importlib (server/mod_loader.py)
+# and never `import` the engine themselves, so the editor cannot tell what
+# `gamestate` / `registry` are. These annotations enable Ctrl+click ("Go to
+# Definition") on gamestate.get / .set / .add_to_client_sync and the docstring
+# hover tooltips.
+#
+#   * `from __future__ import annotations` at the TOP of this file (required,
+#     and it must be the first statement) stores annotations as strings, so
+#     they are never evaluated at runtime.
+#   * `if TYPE_CHECKING:` is False at runtime, so these imports never execute
+#     -> zero runtime cost, no import cycle, mod stays engine-decoupled.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from engine.server.game_state import GameState
+    from engine.server.ws_registry import Registry
 
 # Debug helper (not registered): standalone scratch-pads for debugging the
 # send/receive buffer helpers. Kept as reference.
-def testclient_server(gamestate,registry):
+def testclient_server(gamestate: GameState, registry: Registry) -> None:
     for entry in gamestate.get_client_messages():
         print(entry)
 
-def testserver_client(gamestate,registry):
+def testserver_client(gamestate: GameState, registry: Registry) -> None:
     gamestate.add_to_broadcast("testsend", "Sent from Server")
 
 # -- Connect handler --------------------------------------------------------------
 # Runs on the core:on_player_connect hook: gives a newly connected player its
 # default position/speed/look state, then delivers that state to the client as a
 # one-time init message.
-def onConnect(gamestate, registry):
+def onConnect(gamestate: GameState, registry: Registry) -> None:
     """Set up default position, speed, and yaw for a newly connected player."""
     newPlayerName = gamestate.get(["core:players", "newPlayerName"])
     gamestate.initialize(["core:players", newPlayerName, "pos"], {"x": 0, "y": 0, "z": 0, "pitch":0, "yaw":0})
@@ -39,7 +59,7 @@ def onConnect(gamestate, registry):
 # Runs on the core:tick hook once per tick: reads each client's movement input
 # from the receive buffer, integrates it into that player's world position, and
 # stores the updated position back into game state.
-def updatePlayerPosition(gamestate, registry):
+def updatePlayerPosition(gamestate: GameState, registry: Registry) -> None:
     """Process movement input from clients and update their world positions."""
     # The client sends this mod's movement data under the namespaced key
     # ("movement_handler" -> "player_position:movement_handler").
@@ -77,14 +97,14 @@ def updatePlayerPosition(gamestate, registry):
 # -- Per-client display sync --------------------------------------------------------
 # Runs on the core:calculate_client_display hook: injects the current player's
 # position into the per-client sync payload so it can be sent back to that client.
-def sendPlayerPosData(gamestate, registry):
+def sendPlayerPosData(gamestate: GameState, registry: Registry) -> None:
     """Inject the current player's position into the per-client sync payload."""
     player = gamestate.get(["core:per_client_sync", "player"])
     pos = gamestate.get(["core:players", player, "pos"])
     
     gamestate.add_to_client_sync("grid_pos", pos)
 
-def register(registry):
+def register(registry: Registry) -> None:
     registry.register_handler("core:on_player_connect", onConnect, "initialize-player-state")
     registry.register_handler("core:tick", updatePlayerPosition, "update-player-pos")
     registry.register_handler("core:calculate_client_display", sendPlayerPosData, "send-player-pos-data")

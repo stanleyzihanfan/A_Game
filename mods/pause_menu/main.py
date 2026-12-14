@@ -33,15 +33,35 @@ which arrives here as an entry from `get_client_messages()`. Keeping it on the
 existing buffer (rather than inventing a new socket op) means no protocol change
 and no new handshake state.
 """
+from __future__ import annotations
+
 DEFAULT_TICK_RATE = 0.05
 
 
-def _is_host(gamestate):
+# -- Editor-only typing for the modding API ------------------------------------
+# Mod files are loaded by the mod loader with importlib (server/mod_loader.py)
+# and never `import` the engine themselves, so the editor cannot tell what
+# `gamestate` / `registry` are. These annotations enable Ctrl+click ("Go to
+# Definition") on gamestate.get / .set and the docstring hover tooltips.
+#
+#   * `from __future__ import annotations` at the TOP of this file (required,
+#     and it must be the first statement) stores annotations as strings, so
+#     they are never evaluated at runtime.
+#   * `if TYPE_CHECKING:` is False at runtime, so these imports never execute
+#     -> zero runtime cost, no import cycle, mod stays engine-decoupled.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from engine.server.game_state import GameState
+    from engine.server.ws_registry import Registry
+
+
+def _is_host(gamestate: GameState) -> bool:
     """Return True if this process is the authoritative game server."""
     return bool(gamestate.get(["core:isHost"], False))
 
 
-def _apply_pause(gamestate, paused):
+def _apply_pause(gamestate: GameState, paused: bool) -> None:
     """Set the world to paused or resumed by writing the server tick rate.
 
     :param gamestate: Server game state
@@ -69,7 +89,7 @@ def _apply_pause(gamestate, paused):
         gamestate.set(["core:tickRate"], rate)
 
 
-def handle_tick(gamestate, registry):
+def handle_tick(gamestate: GameState, registry: Registry) -> None:
     """Read pause requests this tick, then publish the current pause state.
 
     Runs as a single `core:tick` handler so request handling and state
@@ -93,5 +113,5 @@ def handle_tick(gamestate, registry):
     gamestate.add_to_broadcast("isPaused", paused)
 
 
-def register(registry):
+def register(registry: Registry) -> None:
     registry.register_handler("core:tick", handle_tick, "pause-tick")

@@ -19,8 +19,6 @@ function update_camera_rotation(gameState) {
     camera.rotation.x = gameState.get(["core:playerData", "pitch"]);
 }
 
-wsRegistry.register_handler("core:update_camera", update_camera_rotation, "updateCameraRotation");
-
 // Collect held-movement keys and current yaw/speed into the send buffer
 function update_player_move_data(gameState) {
     const moveState = {};
@@ -36,8 +34,6 @@ function update_player_move_data(gameState) {
     gameState.addToSendBuffer("movement_handler", moveState);
 }
 
-wsRegistry.register_handler("core:tick", update_player_move_data, "updatePlayerMoveData");
-
 // Apply authoritative position data sent back from the server
 function update_player_position(gameState) {
     for (const playerposdata of gameState.readServerMessages("grid_pos")) {
@@ -47,8 +43,6 @@ function update_player_position(gameState) {
         grid.position.z=-playerposdata["z"];
     }
 }
-
-wsRegistry.register_handler("core:tick", update_player_position, "updatePlayerPos");
 
 function initialize_player_position(gameState){
     for (const playerPosData of gameState.readServerMessages("pos")) {
@@ -69,4 +63,7 @@ function initialize_player_position(gameState){
     }
 }
 
+wsRegistry.register_handler("core:update_camera", update_camera_rotation, "updateCameraRotation");
+wsRegistry.register_handler("core:tick", update_player_move_data, "updatePlayerMoveData");
+wsRegistry.register_handler("core:tick", update_player_position, "updatePlayerPos");
 wsRegistry.register_handler("core:init", initialize_player_position, "initPlayerPos");

@@ -1,0 +1,3 @@
+function receiveRelObj(gameState){
+    
+}
