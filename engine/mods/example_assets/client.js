@@ -141,13 +141,13 @@ function syncObjects(objects) {
 // core:init fires once for the one-time init payload (sent during the handshake).
 // We have nothing to seed here, we just log so the example is easy to follow in
 // the terminal.
-wsRegistry.register_handler("core:init", function (gameState) {
+wsRegistry.register_handler("core:init", function (gameState, wsRegistry) {
     console.log("[example_assets] client initialized");
 }, "init");
 
 // core:tick reads this mod's display payload. readServerMessages() with no key
 // collects EVERY key under this mod's namespace, so we pick "example_assets:display".
-wsRegistry.register_handler("core:tick", function (gameState) {
+wsRegistry.register_handler("core:tick", function (gameState, wsRegistry) {
     if (!window.scene) return;
     for (const msg of gameState.readServerMessages()) {
         const payload = msg && msg["example_assets:display"];
@@ -158,7 +158,7 @@ wsRegistry.register_handler("core:tick", function (gameState) {
 
 // core:on_disconnect cleans up: the socket is gone, the server data is dead, and
 // a reconnect will re-send everything.
-wsRegistry.register_handler("core:on_disconnect", function () {
+wsRegistry.register_handler("core:on_disconnect", function (gameState, wsRegistry) {
     for (const id of Object.keys(meshesByObjectId)) {
         const mesh = meshesByObjectId[id];
         if (window.scene) window.scene.remove(mesh);

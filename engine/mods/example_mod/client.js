@@ -77,7 +77,7 @@ hud.on("[data-hit]", "click", uiRegistry.bindEvent("score_pressed"));
 // core:init — one-time init payload from the server (e.g. server-computed
 // per-player data delivered via add_to_client_sync during on_player_connect).
 // --------------------------------------------------------------------------
-function on_init(gameState) {
+function on_init(gameState, wsRegistry) {
     for (const data of gameState.readServerMessages("example_data")) {
         console.log("[example_mod] init payload:", data);
         // Seed our client-side copy from the server's authoritative state.
@@ -92,7 +92,7 @@ wsRegistry.register_handler("core:init", on_init, "init-state");
 // core:tick — per-tick client logic. Read server messages, collect input,
 // push it to the send buffer. Runs only after the client is initialized.
 // --------------------------------------------------------------------------
-function on_tick(gameState) {
+function on_tick(gameState, wsRegistry) {
     // Read this mod's messages from the server receive buffer. These were
     // pushed server-side via add_to_broadcast ("world_count") and
     // add_to_client_sync ("score"). readServerMessages auto-scopes to this
@@ -124,7 +124,7 @@ wsRegistry.register_handler("core:tick", on_tick, "tick-work");
 // core:update_camera — every render frame (requestAnimationFrame). Guarded:
 // a bare engine may have no camera; if it does, we drive it from game state.
 // --------------------------------------------------------------------------
-function on_update_camera(gameState) {
+function on_update_camera(gameState, wsRegistry) {
     // Defensive: only touch window.camera if a scene/camera mod provided it.
     if (!window.camera) return;
     const yaw = gameState.get(["core:playerData", "yaw"], 0);
@@ -140,7 +140,7 @@ wsRegistry.register_handler("core:update_camera", on_update_camera, "update-came
 // create/dispatch its own hooks too. This is declared unqualified, so it
 // resolves to "example_mod:my_event".
 // --------------------------------------------------------------------------
-function on_my_event(gameState) {
+function on_my_event(gameState, wsRegistry) {
     console.log("[example_mod] custom client hook 'my_event' dispatched.");
 }
 wsRegistry.register_handler("my_event", on_my_event, "handle-my-event");
@@ -148,7 +148,7 @@ wsRegistry.register_handler("my_event", on_my_event, "handle-my-event");
 // --------------------------------------------------------------------------
 // core:on_disconnect — client-side cleanup when the game socket closes.
 // --------------------------------------------------------------------------
-function on_disconnect(gameState) {
+function on_disconnect(gameState, wsRegistry) {
     hud.unmount();
     uiRegistry.clearStyles();
     console.log("[example_mod] cleaned up client UI on disconnect.");

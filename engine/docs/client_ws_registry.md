@@ -52,6 +52,18 @@ wsRegistry.dispatch("core:tick", gameState);
 Handlers are called `func(gameState, wsRegistry)`. If one throws, it is logged
 and re-thrown (with `e.handled = true`), and the namespace is restored.
 
+Always declare both parameters, mirroring the server (`func(gamestate, registry)`):
+
+```javascript
+wsRegistry.register_handler("core:tick", function (gameState, wsRegistry) {
+    // Prefer the parameter over the bare global: it keeps handlers testable
+    // and correct even if more than one Registry is ever in play.
+}, "tick");
+```
+
+A handler declaring only `(gameState)` does not error — JavaScript ignores
+extra arguments — but it silently throws away the registry argument.
+
 ## `get_handler`
 
 ```javascript
