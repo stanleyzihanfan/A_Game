@@ -9,3 +9,7 @@ agents.md
 .DS_Store
 .venv
 .vscode/
+
+# Editor-only JS type support (@types/three). Not a runtime dependency:
+# Three.js is loaded in the browser from a CDN by frontend.html.
+node_modules/

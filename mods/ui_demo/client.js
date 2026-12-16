@@ -21,6 +21,12 @@ const styleId = uiRegistry.register_style(`
 // -- Build a HUD panel ---------------------------------------------------------
 // The builder returns an HTML string. It runs lazily on mount(), inside the
 // view's namespace (createView captured it), so unqualified ui names are safe.
+/**
+ * @param {UIRegistry} ui
+ * @param {*} args
+ * @param {HTMLElement} container
+ * @returns {string}
+ */
 function build_hud(ui, args, container) {
     return `
         <div class="ui-demo-hud ui-panel">
@@ -41,6 +47,10 @@ hud.mount();   // -> appends to #ui-root; safe to call here, safe to call later
 
 // -- Wire the buttons via the handle -------------------------------------------
 // Handlers read game state. They run inside the mod's namespace when bound.
+/**
+ * @param {*} payload
+ * @param {UIRegistry} ui
+ */
 function damage_handler(payload, ui) {
     const el = hud.el && hud.el.querySelector("[data-health]");
     if (el) {
@@ -49,6 +59,10 @@ function damage_handler(payload, ui) {
         console.log(`[ui_demo] health -> ${next}`);
     }
 }
+/**
+ * @param {*} payload
+ * @param {UIRegistry} ui
+ */
 function toggle_handler(payload, ui) {
     if (hud.el) hud.el.style.display = hud.el.style.display === "none" ? "" : "none";
 }
@@ -66,6 +80,10 @@ hud.on("[data-toggle]", "click", uiRegistry.bindEvent("hud_toggle"));
 // -- Live update from game state (core:tick) ------------------------------------
 // update() runs inside the captured namespace, so unqualified get_el/set calls
 // are safe. We refresh the speed readout each tick.
+/**
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 wsRegistry.register_handler("core:tick", function (gameState, wsRegistry) {
     const speed = gameState.get(["core:playerData", "speed"], 8);
     hud.set("[data-mod]", `ui_demo (speed ${speed})`);
@@ -73,6 +91,10 @@ wsRegistry.register_handler("core:tick", function (gameState, wsRegistry) {
 
 // -- Client-side disconnect cleanup ----------------------------------------------
 // When the game socket closes, tear down the HUD and drop the injected styles.
+/**
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 wsRegistry.register_handler("core:on_disconnect", function (gameState, wsRegistry) {
     hud.unmount();
     uiRegistry.clearStyles();

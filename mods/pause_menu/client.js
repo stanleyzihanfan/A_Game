@@ -32,6 +32,9 @@
     let menuOpen = false;
 
     // -- Styles -----------------------------------------------------------------
+    /**
+     * Inject this mod's stylesheet.
+     */
     function injectStyles() {
         const style = document.createElement("style");
         style.id = `${NS}-styles`;
@@ -83,6 +86,9 @@
     }
 
     // -- Build the overlay ------------------------------------------------------
+    /**
+     * Build the pause overlay and badge, and wire their buttons.
+     */
     function buildOverlay() {
         overlay = document.createElement("div");
         overlay.id = OVERLAY_ID;
@@ -107,6 +113,9 @@
     }
 
     // -- Open / close -----------------------------------------------------------
+    /**
+     * Open the menu and release pointer lock so the buttons are clickable.
+     */
     function openMenu() {
         if (menuOpen) return;
         menuOpen = true;
@@ -117,12 +126,19 @@
         updatePauseButton();
     }
 
+    /**
+     * Hide the menu.
+     */
     function closeMenu() {
         if (!menuOpen) return;
         menuOpen = false;
         overlay.classList.remove("pause-visible");
     }
 
+    /**
+     * Sync the pause button's label/enabled state and the hint text with the
+     * current host-ness and pause state.
+     */
     function updatePauseButton() {
         if (!pauseButton) return;
         pauseButton.disabled = !isHost;
@@ -136,12 +152,17 @@
     }
 
     // -- Send helper -------------------------------------------------------------
-    // addToSendBuffer() auto-prefixes an unqualified key with the ACTIVE
-    // namespace, and throws if no namespace is active. DOM event handlers run
-    // long after the mod's script finished eval()ing, so the namespace stack is
-    // empty by then — the call would throw and the request would silently never
-    // leave the client. Wrap the write in this mod's namespace so the queueing
-    // happens exactly as it does at load time.
+    /**
+     * Queue a pause request into the send buffer.
+     *
+     * addToSendBuffer() auto-prefixes an unqualified key with the ACTIVE
+     * namespace, and throws if no namespace is active. DOM event handlers run
+     * long after the mod's script finished eval()ing, so the namespace stack is
+     * empty by then — the call would throw and the request would silently never
+     * leave the client. Wrap the write in this mod's namespace so the queueing
+     * happens exactly as it does at load time.
+     * @param {boolean} paused - Desired paused state to request from the server
+     */
     function sendPause(paused) {
         gameState.pushNamespace(NS);
         try {
@@ -152,6 +173,9 @@
     }
 
     // -- Pause / resume ---------------------------------------------------------
+    /**
+     * Request the opposite of the current paused state from the server.
+     */
     function togglePause() {
         if (!isHost) return;
         const want = !isPaused;
@@ -163,6 +187,9 @@
     }
 
     // -- Return to menu ---------------------------------------------------------
+    /**
+     * Resume the world if needed, then leave the game and show the menu.
+     */
     function returnToMenu() {
         closeMenu();
         // If the world is paused, resume it before leaving: otherwise the local
@@ -177,6 +204,9 @@
         doReturn();
     }
 
+    /**
+     * Tear down the in-game UI and return to the main menu.
+     */
     function doReturn() {
         // Tear the UI down first so nothing draws over the menu.
         try { uiRegistry.unmountAll(); } catch (e) { /* nothing mounted */ }
@@ -199,8 +229,14 @@
     }, true);
 
     // -- Server state -----------------------------------------------------------
-    // The server broadcasts core-level pause state each tick; mirror it so the
-    // button label and the on-screen badge are always truthful.
+    /**
+     * core:tick — mirror the server's authoritative pause state.
+     *
+     * The server broadcasts core-level pause state each tick; mirror it so the
+     * button label and the on-screen badge are always truthful.
+     * @param {GameState} gamestate
+     * @param {Registry} wsRegistry
+     */
     function onTick(gamestate, wsRegistry) {
         const seen = gamestate.readServerMessages("isPaused");
         if (seen.length) {

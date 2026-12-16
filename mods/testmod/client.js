@@ -5,7 +5,10 @@
 // Storage of meshes & wireframes in scene
 let meshReference = new Map();
 
-// Add blocks to scene
+/**
+ * Add blocks to scene
+ * @param {Array} params
+ */
 function block_add(params) {
     params[0].forEach(e => {
         console.log(e);
@@ -26,7 +29,10 @@ function block_add(params) {
     });
 }
 
-// Remove blocks from scene
+/**
+ * Remove blocks from scene
+ * @param {Array} params
+ */
 function block_remove(params) {
     params.forEach(e => {
         const x = e[0];

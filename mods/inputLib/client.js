@@ -19,8 +19,13 @@ const IS_TOUCH =
 // window.inputMod to reclaim ownership.
 window.inputMod = { ownsInput: () => true, id: SELF_ID };
 
-// True only when a DIFFERENT mod owns gameplay input. Our own claim (id ===
-// SELF_ID) is treated as "we are active" and does NOT suppress our handlers.
+/**
+ * True only when a DIFFERENT mod owns gameplay input.
+ *
+ * Our own claim (id === SELF_ID) is treated as "we are active" and does NOT
+ * suppress our handlers.
+ * @returns {boolean} True if a foreign input mod owns gameplay input
+ */
 function otherInputOwner() {
     if (!window.inputMod) return false;
     if (window.inputMod.id === SELF_ID) return false; // our own claim — stay active
@@ -85,7 +90,7 @@ const actionTimers = new Map(); // pointerId -> { delay, interval } handles
 /**
  * Fetch text file from server
  * @param {string} path - file path
- * @returns contents of text file
+ * @returns {Promise<string>} contents of text file
  */
 async function loadText(path) {
     const res = await fetch(path, { cache: "no-store" });
@@ -223,24 +228,26 @@ if (!IS_TOUCH) {
     // a remount (see the resize handler) never refetches or reparses it.
     let touchHTML = null;
 
-    // Idempotent teardown. Safe to call more than once: a disconnect can fire
-    // without a prior mount, and the resize handler remounts independently.
-    //
-    // What is cleared vs kept matters:
-    //  - touchView is intentionally NOT cleared: it is the bound handle
-    //    mountTouch() calls to rebuild, and it is reusable after unmount().
-    //  - touchLink / touchStyleId ARE cleared: they are replaced by
-    //    ensureTouchStyles() the next time we mount, so both sides of a
-    //    teardown->remount cycle agree on who owns them.
-    //  - The TOUCH LISTENERS are removed here. They are registered through
-    //    uiRegistry, so unlike raw addEventListener() calls they can actually be
-    //    detached. Removing them on disconnect stops a stale handler from writing
-    //    key state while we are offline; they are re-registered by
-    //    ensureTouchListeners() on the next mount, so no duplicate stacking.
-    //  - Every ACTIVE GESTURE is released here too. A disconnect can land with a
-    //    finger still on a button or the joystick; without an explicit release
-    //    the key would stay true in gameState and the player would keep walking
-    //    once the overlay came back.
+    /**
+     * Idempotent teardown. Safe to call more than once: a disconnect can fire
+     * without a prior mount, and the resize handler remounts independently.
+     *
+     * What is cleared vs kept matters:
+     *  - touchView is intentionally NOT cleared: it is the bound handle
+     *    mountTouch() calls to rebuild, and it is reusable after unmount().
+     *  - touchLink / touchStyleId ARE cleared: they are replaced by
+     *    ensureTouchStyles() the next time we mount, so both sides of a
+     *    teardown->remount cycle agree on who owns them.
+     *  - The TOUCH LISTENERS are removed here. They are registered through
+     *    uiRegistry, so unlike raw addEventListener() calls they can actually be
+     *    detached. Removing them on disconnect stops a stale handler from writing
+     *    key state while we are offline; they are re-registered by
+     *    ensureTouchListeners() on the next mount, so no duplicate stacking.
+     *  - Every ACTIVE GESTURE is released here too. A disconnect can land with a
+     *    finger still on a button or the joystick; without an explicit release
+     *    the key would stay true in gameState and the player would keep walking
+     *    once the overlay came back.
+     */
     function teardownTouch() {
         releaseAllGestures();
         touchPointers.clear();
@@ -256,11 +263,15 @@ if (!IS_TOUCH) {
         }
     }
 
-    // (Re)create the stylesheet link + pressed-state rules the overlay needs to
-    // render correctly. Called from mountTouch(), NOT once at load, so a
-    // remount after teardown restores styling too — otherwise the controls come
-    // back unstyled (no fixed positioning, no pressed colour).
-    // Idempotent: a no-op if both are already in place.
+    /**
+     * (Re)create the stylesheet link + pressed-state rules the overlay needs to
+     * render correctly.
+     *
+     * Called from mountTouch(), NOT once at load, so a remount after teardown
+     * restores styling too — otherwise the controls come back unstyled (no fixed
+     * positioning, no pressed colour). Idempotent: a no-op if both are already
+     * in place.
+     */
     function ensureTouchStyles() {
         if (!touchLink) {
             touchLink = document.createElement("link");
@@ -290,9 +301,13 @@ if (!IS_TOUCH) {
         );
     }
 
-    // Mount the overlay into #ui-root. Idempotent: a no-op while already
-    // mounted, so repeated resize/orientation events never stack copies.
-    // Owns EVERYTHING the overlay needs to render: styles, then the DOM.
+    /**
+     * Mount the overlay into #ui-root.
+     *
+     * Idempotent: a no-op while already mounted, so repeated resize/orientation
+     * events never stack copies. Owns EVERYTHING the overlay needs to render:
+     * styles, then the DOM.
+     */
     function mountTouch() {
         if (touchMounted) return;
         if (!touchHTML) {
@@ -355,9 +370,13 @@ if (!IS_TOUCH) {
     };
     const TOUCH_LISTENER_NAMES = Object.values(TOUCH_LISTENERS);
 
-    // Attach the touch listeners exactly once. Registration is idempotent:
-    // register_listener() replaces by name, so a second call is harmless, but we
-    // skip the work when the names are already live.
+    /**
+     * Attach the touch listeners exactly once.
+     *
+     * Registration is idempotent: register_listener() replaces by name, so a
+     * second call is harmless, but we skip the work when the names are already
+     * live.
+     */
     function ensureTouchListeners() {
         if (uiRegistry.get_listener(TOUCH_LISTENERS.pointerdown)) return;
 
@@ -469,6 +488,7 @@ if (!IS_TOUCH) {
      * whole range. They are written directly rather than through changeSpeed()
      * because that helper is additive (wheel deltas), which would make a press
      * scale with the current speed.
+     * @param {string} action - The button's data-action ("speed-up"/"speed-down")
      */
     function stepSpeedAction(action) {
         let speed = gameState.get(["core:playerData", "speed"], 8);
@@ -487,7 +507,11 @@ if (!IS_TOUCH) {
         if (debugEl) debugEl.textContent = "Speed: " + speed;
     }
 
-    /** Start (or restart) the hold-to-repeat timer for a speed button. */
+    /**
+     * Start (or restart) the hold-to-repeat timer for a speed button.
+     * @param {number} pointerId - Pointer id owning the press
+     * @param {string} action - The button's data-action ("speed-up"/"speed-down")
+     */
     function startActionRepeat(pointerId, action) {
         stopActionRepeat(pointerId);
         const rec = { delay: null, interval: null };
@@ -500,7 +524,10 @@ if (!IS_TOUCH) {
         actionTimers.set(pointerId, rec);
     }
 
-    /** Stop the repeat timer for one pointer, if any. Idempotent. */
+    /**
+     * Stop the repeat timer for one pointer, if any. Idempotent.
+     * @param {number} pointerId - Pointer id whose timer to stop
+     */
     function stopActionRepeat(pointerId) {
         const rec = actionTimers.get(pointerId);
         if (!rec) return;
@@ -510,7 +537,10 @@ if (!IS_TOUCH) {
     }
 
     // -- Look ------------------------------------------------------------------------
-    /** Apply a look drag for the finger that owns the look zone. */
+    /**
+     * Apply a look drag for the finger that owns the look zone.
+     * @param {PointerEvent} e - The pointermove event
+     */
     function updateLook(e) {
         if (lookPointerId !== e.pointerId) return;
         // movementX/Y is a MOUSE concept: on touch it is usually 0 (or coalesced
@@ -527,9 +557,7 @@ if (!IS_TOUCH) {
     // -- Joystick --------------------------------------------------------------------
     /**
      * Push the joystick knob to follow the finger and drive movement.
-     * @param {number} x - finger clientX
-     * @param {number} y - finger clientY
-     * @param {boolean} dispatch - whether to fire keydown/keyup hooks
+     * @param {PointerEvent} e - The pointermove event
      */
     function updateJoystick(e) {
         if (joyPointerId !== e.pointerId) return;
@@ -540,6 +568,9 @@ if (!IS_TOUCH) {
      * Shared joystick core for the press and the drag: move the knob, then write
      * the movement keys the player_position mod reads (KeyW/A/S/D) from the
      * stick vector.
+     * @param {number} x - finger clientX
+     * @param {number} y - finger clientY
+     * @param {boolean} dispatch - whether to fire keydown/keyup hooks
      */
     function applyJoystick(x, y, dispatch) {
         let dx = x - joyCenterX;
@@ -599,7 +630,11 @@ if (!IS_TOUCH) {
         }
     }
 
-    /** Move the knob via the --dx/--dy CSS variables touch.css reads. */
+    /**
+     * Move the knob via the --dx/--dy CSS variables touch.css reads.
+     * @param {number} dx - Horizontal knob offset in px
+     * @param {number} dy - Vertical knob offset in px
+     */
     function setKnobOffset(dx, dy) {
         const knob = joyEl && joyEl.querySelector("[data-knob]");
         if (!knob) return;
@@ -607,15 +642,22 @@ if (!IS_TOUCH) {
         knob.style.setProperty("--dy", `${dy}px`);
     }
 
-    /** Recentre the knob. Harmless when there is no joystick mounted. */
+    /**
+     * Recentre the knob. Harmless when there is no joystick mounted.
+     */
     function resetKnob() {
         if (!joyEl) return;
         setKnobOffset(0, 0);
     }
 
     // -- Release ----------------------------------------------------------------------
-    // Release handler for a BUTTON press: the pressed look, its key state, and
-    // its hold-to-repeat timer. Hoisted so ensureTouchListeners() can reference it.
+    /**
+     * Release handler for a BUTTON press: the pressed look, its key state, and
+     * its hold-to-repeat timer.
+     *
+     * Hoisted so ensureTouchListeners() can reference it.
+     * @param {PointerEvent} e - The pointerup/pointercancel/lostpointercapture event
+     */
     function releaseTouchPointer(e) {
         const btn = touchPointers.get(e.pointerId);
         if (!btn) return;
@@ -632,10 +674,15 @@ if (!IS_TOUCH) {
         }
     }
 
-    // Release handler for the LOOK and JOYSTICK gestures. Every up/cancel/lost
-    // event routes here, so a single guarded call cannot leave a gesture half
-    // released: the look finger simply stops, and the stick snaps back to centre
-    // and RELEASES its keys (otherwise the joystick's KeyW would stick down).
+    /**
+     * Release handler for the LOOK and JOYSTICK gestures.
+     *
+     * Every up/cancel/lost event routes here, so a single guarded call cannot
+     * leave a gesture half released: the look finger simply stops, and the stick
+     * snaps back to centre and RELEASES its keys (otherwise the joystick's KeyW
+     * would stick down).
+     * @param {PointerEvent} e - The pointerup/pointercancel/lostpointercapture event
+     */
     function releaseGesture(e) {
         if (e.pointerId === lookPointerId) {
             lookPointerId = null;
@@ -651,9 +698,13 @@ if (!IS_TOUCH) {
         }
     }
 
-    // Release EVERY gesture at once, for teardown. Unlike releaseGesture() this
-    // fires no hooks: teardown runs on disconnect, so the socket is already gone
-    // and only the local key/gesture state still needs to be flushed.
+    /**
+     * Release EVERY gesture at once, for teardown.
+     *
+     * Unlike releaseGesture() this fires no hooks: teardown runs on disconnect,
+     * so the socket is already gone and only the local key/gesture state still
+     * needs to be flushed.
+     */
     function releaseAllGestures() {
         for (const pointerId of [...actionTimers.keys()]) stopActionRepeat(pointerId);
         lookPointerId = null;
@@ -668,10 +719,14 @@ if (!IS_TOUCH) {
     }
 
     // -- Remount after layout changes ------------------------------------------------
-    // Rotation (and any viewport resize) can tear the overlay down: a transient
-    // socket close fires core:on_disconnect, and uiRegistry has no client-side
-    // lifecycle hook to bring it back. Remount here so the controls return the
-    // next time a resize/resolution settles, instead of needing a page reload.
+    /**
+     * Remount the touch overlay after a debounced layout change.
+     *
+     * Rotation (and any viewport resize) can tear the overlay down: a transient
+     * socket close fires core:on_disconnect, and uiRegistry has no client-side
+     * lifecycle hook to bring it back. Remount here so the controls return the
+     * next time a resize/resolution settles, instead of needing a page reload.
+     */
     let resizeTimer = null;
     function onViewportChange() {
         if (resizeTimer) clearTimeout(resizeTimer);
@@ -689,6 +744,10 @@ if (!IS_TOUCH) {
 
     // Touch-only cleanup: on desktop this mod has no overlay, so it must not
     // touch touchView/touchLink there.
+    /**
+     * @param {GameState} gameState
+     * @param {Registry} wsRegistry
+     */
     wsRegistry.register_handler(
         "core:on_disconnect",
         (gameState, wsRegistry) => teardownTouch(),

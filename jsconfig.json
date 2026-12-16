@@ -1,0 +1,13 @@
+{
+    "compilerOptions": {
+        "checkJs": false,
+        "target": "es2022",
+        "lib": ["es2022", "dom"]
+    },
+    "include": [
+        "engine/client/scripts/**/*.js",
+        "engine/mods/**/*.js",
+        "mods/**/*.js",
+        "./global.d.ts"
+    ]
+}

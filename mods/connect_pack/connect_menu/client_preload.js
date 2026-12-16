@@ -38,6 +38,9 @@
     }
 
     // -- Styles ----------------------------------------------------------------
+    /**
+     * Inject this mod's stylesheet.
+     */
     function injectStyles() {
         const style = document.createElement("style");
         style.id = `${NS}-styles`;
@@ -134,6 +137,10 @@
     let singleBtn = null;
     let lanBtn = null;
     // -- Build the overlay ------------------------------------------------------
+    /**
+     * Build the main-menu overlay and append it to <body>.
+     * @returns {HTMLDivElement} The overlay element
+     */
     function buildOverlay() {
         overlay = document.createElement("div");
         overlay.id = SCREEN_ID;
@@ -183,12 +190,30 @@
         return overlay;
     }
 
+    /**
+     * Show the menu.
+     */
     function showMenu() { overlay.classList.add("menu-visible"); }
+    /**
+     * Hide the menu.
+     */
     function hideMenu() { overlay.classList.remove("menu-visible"); }
+    /**
+     * Set the status line text.
+     * @param {string} text - Status text (empty clears it)
+     */
     function setStatus(text) { if (statusEl) statusEl.textContent = text || ""; }
+    /**
+     * Set the error line text.
+     * @param {string} text - Error text (empty clears it)
+     */
     function setError(text) { if (errorEl) errorEl.textContent = text || ""; }
 
     // -- Local player name ------------------------------------------------------
+    /**
+     * Read the remembered player name, defaulting to "Player".
+     * @returns {string}
+     */
     function localPlayerName() {
         return localStorage.getItem("playerName") || "Player";
     }
@@ -394,6 +419,10 @@
                 }
             }
 
+            /**
+             * Copy the join link to the clipboard (with a select+execCommand
+             * fallback for non-secure contexts).
+             */
             async function copy() {
                 try {
                     // Clipboard API needs a secure context; fall back to select.
@@ -411,6 +440,9 @@
                 }
             }
 
+            /**
+             * Detach the panel's listeners, hide it, and resolve.
+             */
             function go() {
                 copyBtn.removeEventListener("click", copy);
                 goBtn.removeEventListener("click", go);
@@ -455,9 +487,15 @@
                 if (!res.available) markLanUnavailable(res.hint);
             });
 
-            // Stop gameplay keys reaching the world while the menu is up.
+            /**
+             * Stop gameplay keys reaching the world while the menu is up.
+             * @param {KeyboardEvent} e - The keydown event
+             */
             function swallowKeys(e) { e.stopPropagation(); }
 
+            /**
+             * Resolve with the connection details for playing here.
+             */
             async function onSingleplayer() {
                 singleBtn.disabled = true;
                 lanBtn.disabled = true;
@@ -480,10 +518,14 @@
                 }
             }
 
-            // LAN is Singleplayer plus a link: fetch the shareable addresses,
-            // show them, and once the host is ready, enter the SAME game
-            // Singleplayer would have entered. It deliberately builds its
-            // connection with startSingleplayer() so the two cannot drift.
+            /**
+             * LAN is Singleplayer plus a link: fetch the shareable addresses,
+             * show them, and once the host is ready, enter the SAME game
+             * Singleplayer would have entered.
+             *
+             * It deliberately builds its connection with startSingleplayer() so
+             * the two cannot drift.
+             */
             async function onLan() {
                 // Greyed out means it was launched without --lan: the port is
                 // closed to other machines, so there is no link to find. The
@@ -510,6 +552,10 @@
                 resolve(startSingleplayer());
             }
 
+            /**
+             * Close the menu and resolve with null so the bootstrap proceeds to
+             * the connect screen.
+             */
             function onMultiplayer() {
                 // Leave the menu open underneath while the connect screen
                 // renders on top (it has a higher z-index), so backing out of
@@ -520,6 +566,10 @@
                 resolve(null);
             }
 
+            /**
+             * Keyboard shortcuts 1-3 for the three menu entries.
+             * @param {KeyboardEvent} e - The keydown event
+             */
             function onKeydown(e) {
                 swallowKeys(e);
                 // Keys 1-3. Ignored while the share panel has focus so typing a
@@ -531,6 +581,9 @@
                 if (e.key === "3") onMultiplayer();
             }
 
+            /**
+             * Detach this invocation's listeners (safe to call repeatedly).
+             */
             function cleanup() {
                 singleBtn.removeEventListener("click", onSingleplayer);
                 lanBtn.removeEventListener("click", onLan);

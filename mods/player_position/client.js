@@ -12,14 +12,22 @@
  * ("core:...") are always explicitly qualified and pass through untouched.
  */
 
-// Apply yaw and pitch to the Three.js camera
+/**
+ * Apply yaw and pitch to the Three.js camera
+ * @param {GameState} gameState 
+ * @param {Registry} wsRegistry 
+ */ 
 function update_camera_rotation(gameState, wsRegistry) {
     camera.rotation.order = "YXZ";
     camera.rotation.y = gameState.get(["core:playerData", "yaw"]);
     camera.rotation.x = gameState.get(["core:playerData", "pitch"]);
 }
 
-// Collect held-movement keys and current yaw/speed into the send buffer
+/**
+ * Collect held-movement keys and current yaw/speed into the send buffer
+ * @param {GameState} gameState 
+ * @param {Registry} wsRegistry 
+ */
 function update_player_move_data(gameState, wsRegistry) {
     const moveState = {};
     moveState.yaw = gameState.get(["core:playerData", "yaw"]);
@@ -34,7 +42,11 @@ function update_player_move_data(gameState, wsRegistry) {
     gameState.addToSendBuffer("movement_handler", moveState);
 }
 
-// Apply authoritative position data sent back from the server
+/**
+ * Apply authoritative position data sent back from the server
+ * @param {GameState} gameState 
+ * @param {Registry} wsRegistry 
+ */
 function update_player_position(gameState, wsRegistry) {
     for (const playerposdata of gameState.readServerMessages("grid_pos")) {
         const grid=window.scene.getObjectByName("gridFloor");
@@ -44,6 +56,10 @@ function update_player_position(gameState, wsRegistry) {
     }
 }
 
+/**
+ * @param {GameState} gameState 
+ * @param {Registry} wsRegistry 
+ */
 function initialize_player_position(gameState, wsRegistry){
     for (const playerPosData of gameState.readServerMessages("pos")) {
         camera.position.x = 0;

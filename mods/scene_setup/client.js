@@ -61,6 +61,9 @@ window.scene.add(voxelTest);
 // They are exposed on `window` because main.js runs during bootstrap (before
 // this mod streams in), so it calls them lazily via window.isGameFocused /
 // window.ensurePointerLock.
+/**
+ * @returns {boolean} True if the game canvas (or the page body) has focus
+ */
 window.isGameFocused = function() {
     const active = document.activeElement;
     if (active === document.body) return true;
@@ -73,6 +76,9 @@ window.isGameFocused = function() {
 // is handled by the input mod's drag-look zone instead (which writes
 // ["core:playerData","yaw"/"pitch"]), so we don't wire a tap-to-lock click here.
 // window.isCoarsePointer is a plain capability test any mod can read/short-circuit.
+/**
+ * @returns {boolean|number} Truthy if the device uses a coarse pointer (touch)
+ */
 window.isCoarsePointer = function () {
     return (window.matchMedia && window.matchMedia("(pointer: coarse)").matches)
         || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);

@@ -44,9 +44,13 @@
     }
 
     // -- Inject this mod's styles ---------------------------------------------
-    // The preload script is NOT auto-namespaced, so it must register styles
-    // itself. It appends a <style> element rather than relying on the engine's
-    // styles.css (the engine no longer ships connect-screen CSS).
+    /**
+     * Inject this mod's stylesheet.
+     *
+     * The preload script is NOT auto-namespaced, so it must register styles
+     * itself. It appends a <style> element rather than relying on the engine's
+     * styles.css (the engine no longer ships connect-screen CSS).
+     */
     function injectStyles() {
         const style = document.createElement("style");
         style.id = `${NS}-styles`;
@@ -97,6 +101,10 @@
     }
 
     // -- Build the overlay -------------------------------------------------------
+    /**
+     * Build the connect-screen overlay and append it to <body>.
+     * @returns {HTMLDivElement} The overlay element
+     */
     function buildOverlay() {
         const overlay = document.createElement("div");
         overlay.id = SCREEN_ID;
@@ -125,6 +133,11 @@
     }
 
     // -- URL normalization (moved from pre_initialization.js) --------------------
+    /**
+     * Normalize a user-entered server link into a game WebSocket URL.
+     * @param {string} input - Raw link as typed by the player
+     * @returns {string} ws(s):// URL ending in /server
+     */
     function normalizeServerURL(input) {
         if (typeof input !== "string") throw new TypeError("Input must be string!");
         let url = input.trim().replace(/\/+$/, "");      // strip trailing slash(es)
@@ -134,15 +147,21 @@
     }
 
     // -- Provider ---------------------------------------------------------------
-    // The bootstrap awaits this. It shows the screen, collects the inputs, and
-    // resolves with { url, playerName, password }.
-    //
-    // Optional argument: `notice` is shown in the error line when the screen is
-    // re-opened after a disconnect (the bootstrap passes the reason). The screen
-    // is deliberately RE-SHOWABLE: after hiding on submit it detaches its
-    // listeners, so a second call must rewire them rather than reuse the closed
-    // promise. That is what lets a dropped connection return the player here
-    // instead of stranding them on a frozen world.
+    /**
+     * Show the connect screen and resolve with the player's connection details.
+     *
+     * The bootstrap awaits this. It shows the screen, collects the inputs, and
+     * resolves with { url, playerName, password }.
+     *
+     * Optional argument: `notice` is shown in the error line when the screen is
+     * re-opened after a disconnect (the bootstrap passes the reason). The screen
+     * is deliberately RE-SHOWABLE: after hiding on submit it detaches its
+     * listeners, so a second call must rewire them rather than reuse the closed
+     * promise. That is what lets a dropped connection return the player here
+     * instead of stranding them on a frozen world.
+     * @param {string} [notice] - Message to show in the error line
+     * @returns {Promise<{url: string, playerName: string, password: string}>}
+     */
     function getServerURL(notice) {
         return new Promise((resolve, reject) => {
             const overlay = document.getElementById(SCREEN_ID);
@@ -170,11 +189,20 @@
             if (!nameInput.value) nameInput.value = localStorage.getItem("playerName") || "";
             errorDiv.innerText = notice || "";
 
+            /**
+             * Show the overlay.
+             */
             function show() { overlay.classList.add("connect-visible"); }
+            /**
+             * Hide the overlay.
+             */
             function hide() { overlay.classList.remove("connect-visible"); }
             show();
             if (!notice) input.focus();
 
+            /**
+             * Validate the inputs and resolve the provider promise with them.
+             */
             function submit() {
                 const raw = input.value.trim();
                 const playerName = nameInput.value.trim();
@@ -200,9 +228,16 @@
                 detach();
                 resolve({ url: normalized, playerName, password });
             }
+            /**
+             * Submit when the player presses Enter in any field.
+             * @param {KeyboardEvent} e - The keydown event
+             */
             function onKeydown(e) {
                 if (e.key === "Enter") submit();
             }
+            /**
+             * Detach this invocation's listeners (safe to call repeatedly).
+             */
             function detach() {
                 button.removeEventListener("click", submit);
                 input.removeEventListener("keydown", onKeydown);
@@ -229,6 +264,9 @@
     // Let the engine hide this screen when it shows a different one. Resolved
     // through the DOM rather than the closure above, because that `hide` only
     // exists while a connection attempt is pending.
+    /**
+     * Hide the connect screen via the DOM.
+     */
     const hideScreen = () => {
         const el = document.getElementById(SCREEN_ID);
         if (el) el.classList.remove("connect-visible");
