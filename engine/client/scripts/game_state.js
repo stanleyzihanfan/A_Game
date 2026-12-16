@@ -45,6 +45,28 @@ class GameState {
     }
 
     /**
+     * Returns the namespace portion of a given key string
+     * @param {string} key - Key string to evaluate
+     * @returns {string|null} Namepace portion of key, without trailing ":" character,  
+     * null if ":" cannot be found or key is empty.
+     */
+    extractNameSpace(key){
+        if (key.length === 0 || !key.includes(":")) return null;
+        return key.substring(0,key.indexOf(":"));
+    }
+
+    /**
+     * Returns the key with the namespace portion stripped
+     * @param {string} key - Key string to evaluate
+     * @returns {string|null} Non-namepace portion of key, without initial ":" character,  
+     * null if ":" cannot be found or key is empty.
+     */
+    stripNameSpace(key){
+        if (key.length === 0 || !key.includes(":")) return null;
+        return key.substring(key.indexOf(":")+1);
+    }
+
+    /**
      * Prefix an unqualified key's first element with the active namespace.
      *
      * A key is unqualified if its first element contains no ":". Qualified

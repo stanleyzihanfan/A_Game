@@ -13,7 +13,10 @@ is prefixed with that mod's manifest namespace. Keys whose first element
 already contains ":" (e.g. ["core:client_receive_buffer", ...]) pass
 through untouched, so core keys stay hard-coded.
 """
+
+from typing import Any
 import threading, copy
+
 
 class GameState:
     def __init__(self):
@@ -37,6 +40,27 @@ class GameState:
     def current_namespace(self):
         """Return the active namespace, or None if not inside mod code."""
         return self._namespace_stack[-1] if self._namespace_stack else None
+
+    def extractNameSpace(self, key: str) -> None | str:
+        """Returns the namespace portion of a given key string.
+
+        :param key: - Key string to evaluate
+        :return: Namepace portion of key, without trailing ":" character,
+        None if ":" cannot be found or key is empty.
+        """
+        if len(key) == 0 or not ":" in key:
+            return None
+        return key[: key.index(":")]
+
+    def stripNameSpace(self, key: str) -> None | str:
+        """Returns the key with the namespace portion stripped
+        :param key: - Key string to evaluate
+        :return: Non-namepace portion of key, without initial ":" character,
+        None if ":" cannot be found or key is empty.
+        """
+        if len(key) == 0 or not ":" in key:
+            return None
+        return key[key.index(":") + 1 :]
 
     # -- Key resolution ----------------------------------------------------------
     # Internal helper that turns a mod's unqualified key into a fully-namespaced
@@ -63,7 +87,7 @@ class GameState:
     # -- Key-value accessors ------------------------------------------------------
     # The public API for reading/writing world and player data. All of them
     # auto-namespace unqualified keys with the active mod namespace.
-    def set(self,key:list,value,override=False):
+    def set(self, key: list, value, override=False):
         """Sets a key-value pair to game state
 
         Unqualified keys are auto-namespaced with the active mod namespace
@@ -79,12 +103,12 @@ class GameState:
             for k in key[:-1]:
                 if k not in last or not isinstance(last[k], dict):
                     if k in last and not override:
-                        raise KeyError(f'Key {key} does not exist in game state')
+                        raise KeyError(f"Key {key} does not exist in game state")
                     last[k] = {}
                 last = last[k]
             last[key[-1]] = value
 
-    def get(self,key:list,default=None, deepcopy=True):
+    def get(self, key: list, default: Any = None, deepcopy: bool = True) -> Any:
         """Gets value for key
 
         Unqualified keys are auto-namespaced with the active mod namespace.
@@ -97,17 +121,17 @@ class GameState:
         """
         with self._lock:
             key = self._resolve(key)
-            last=self._state
+            last = self._state
             for k in key:
-                if not isinstance(last,dict) or k not in last:
+                if not isinstance(last, dict) or k not in last:
                     return default
-                last=last[k]
+                last = last[k]
             if deepcopy:
                 return copy.deepcopy(last)
             else:
                 return last
 
-    def exists(self,key:list):
+    def exists(self, key: list):
         """Get if a key exists
 
         Unqualified keys are auto-namespaced with the active mod namespace.
@@ -119,16 +143,16 @@ class GameState:
             key = self._resolve(key)
             last = self._state
             for k in key:
-                if not isinstance(last,dict) or k not in last:
+                if not isinstance(last, dict) or k not in last:
                     return False
                 last = last[k]
             return True
-    
-    def initialize(self,key:list,value):
+
+    def initialize(self, key: list, value):
         """Initialize a value if it does not exist, else do nothing."""
         with self._lock:
             if not self.exists(key):
-                self.set(key,value,True)
+                self.set(key, value, True)
 
     # -- Send/receive buffer helpers --------------------------------------------
     # These wrap the core sync buffers so mods never touch raw "core:*" keys.
@@ -192,7 +216,7 @@ class GameState:
             payload[key] = value
             self.set(["core:per_client_sync", "data"], payload)
 
-    def get_client_messages(self, playerName: str = None):
+    def get_client_messages(self, playerName: str | None = None):
         """Collect the messages a client sent this tick.
 
         Returns the list of {"playerName", "data"} dicts the given player
@@ -204,6 +228,9 @@ class GameState:
         """
         with self._lock:
             buffer = self.get(["core:client_receive_buffer"], default=[])
+            if not isinstance(buffer, list):
+                buffer = []
+                self.set(["core:client_receive_buffer"], [], True)
             if playerName is None:
                 return buffer
             return [entry for entry in buffer if entry.get("playerName") == playerName]
