@@ -149,7 +149,8 @@ class GameState {
     }
 
     /**
-     * Initialize a value if it does not exist, else do nothing.
+     * Initialize a value if it does not exist, else do nothing.  
+     * Uses auto-namespacing of set function.
      * @param {Array} key - key to initialize
      * @param {*} value - Value to initialize to
      */

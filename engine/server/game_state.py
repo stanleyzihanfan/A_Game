@@ -149,7 +149,9 @@ class GameState:
             return True
 
     def initialize(self, key: list, value):
-        """Initialize a value if it does not exist, else do nothing."""
+        """Initialize a value if it does not exist, else do nothing.  
+        Uses auto namespacing of set function.
+        """
         with self._lock:
             if not self.exists(key):
                 self.set(key, value, True)
