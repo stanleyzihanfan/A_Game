@@ -33,10 +33,17 @@ const styleId = uiRegistry.register_style(`
 `);
 
 // --------------------------------------------------------------------------
-// Build a HUD panel. The builder returns an HTML string and runs lazily on
-// mount(), inside this mod's namespace (createView captured it), so unqualified
-// ui names and state keys are safe.
+// Build a HUD panel.
 // --------------------------------------------------------------------------
+/**
+ * Build a HUD panel. The builder returns an HTML string and runs lazily on
+ * mount(), inside this mod's namespace (createView captured it), so unqualified
+ * ui names and state keys are safe.
+ * @param {UIRegistry} ui
+ * @param {*} args
+ * @param {HTMLElement} container
+ * @returns {string}
+ */
 function build_hud(ui, args, container) {
     return `
         <div class="example-hud ui-panel">
@@ -59,6 +66,10 @@ hud.mount();
 // --------------------------------------------------------------------------
 // UI event handlers (registered on the mod's own event via uiRegistry.on).
 // --------------------------------------------------------------------------
+/**
+ * @param {*} payload
+ * @param {UIRegistry} ui
+ */
 function score_pressed(payload, ui) {
     // The view is already mounted; bump the in-game score through gameState.
     const score = gameState.get(["score"], 0) + 1;
@@ -74,9 +85,14 @@ uiRegistry.on("score_pressed", score_pressed);
 hud.on("[data-hit]", "click", uiRegistry.bindEvent("score_pressed"));
 
 // --------------------------------------------------------------------------
-// core:init — one-time init payload from the server (e.g. server-computed
-// per-player data delivered via add_to_client_sync during on_player_connect).
+// core:init
 // --------------------------------------------------------------------------
+/**
+ * core:init — one-time init payload from the server (e.g. server-computed
+ * per-player data delivered via add_to_client_sync during on_player_connect).
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 function on_init(gameState, wsRegistry) {
     for (const data of gameState.readServerMessages("example_data")) {
         console.log("[example_mod] init payload:", data);
@@ -89,9 +105,14 @@ function on_init(gameState, wsRegistry) {
 wsRegistry.register_handler("core:init", on_init, "init-state");
 
 // --------------------------------------------------------------------------
-// core:tick — per-tick client logic. Read server messages, collect input,
-// push it to the send buffer. Runs only after the client is initialized.
+// core:tick
 // --------------------------------------------------------------------------
+/**
+ * core:tick — per-tick client logic. Read server messages, collect input,
+ * push it to the send buffer. Runs only after the client is initialized.
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 function on_tick(gameState, wsRegistry) {
     // Read this mod's messages from the server receive buffer. These were
     // pushed server-side via add_to_broadcast ("world_count") and
@@ -121,9 +142,14 @@ function on_tick(gameState, wsRegistry) {
 wsRegistry.register_handler("core:tick", on_tick, "tick-work");
 
 // --------------------------------------------------------------------------
-// core:update_camera — every render frame (requestAnimationFrame). Guarded:
-// a bare engine may have no camera; if it does, we drive it from game state.
+// core:update_camera
 // --------------------------------------------------------------------------
+/**
+ * core:update_camera — every render frame (requestAnimationFrame). Guarded:
+ * a bare engine may have no camera; if it does, we drive it from game state.
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 function on_update_camera(gameState, wsRegistry) {
     // Defensive: only touch window.camera if a scene/camera mod provided it.
     if (!window.camera) return;
@@ -136,18 +162,28 @@ function on_update_camera(gameState, wsRegistry) {
 wsRegistry.register_handler("core:update_camera", on_update_camera, "update-camera");
 
 // --------------------------------------------------------------------------
-// A custom event hook owned by this mod (client side). The engine lets a mod
-// create/dispatch its own hooks too. This is declared unqualified, so it
-// resolves to "example_mod:my_event".
+// A custom event hook owned by this mod (client side).
 // --------------------------------------------------------------------------
+/**
+ * A custom event hook owned by this mod (client side). The engine lets a mod
+ * create/dispatch its own hooks too. This is declared unqualified, so it
+ * resolves to "example_mod:my_event".
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 function on_my_event(gameState, wsRegistry) {
     console.log("[example_mod] custom client hook 'my_event' dispatched.");
 }
 wsRegistry.register_handler("my_event", on_my_event, "handle-my-event");
 
 // --------------------------------------------------------------------------
-// core:on_disconnect — client-side cleanup when the game socket closes.
+// core:on_disconnect
 // --------------------------------------------------------------------------
+/**
+ * core:on_disconnect — client-side cleanup when the game socket closes.
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 function on_disconnect(gameState, wsRegistry) {
     hud.unmount();
     uiRegistry.clearStyles();

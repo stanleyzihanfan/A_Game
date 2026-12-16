@@ -1,7 +1,7 @@
 /**
- * Central WebSocket op handler registry
- * Replaces the wsDispatch dict in the original backend.py
- * Mods call register_handler() to add their own ops
+ * Central WebSocket op handler registry  
+ * Replaces the wsDispatch dict in the original backend.py  
+ * Mods call register_handler() to add their own ops  
  *
  * Namespacing:
  * The registry tracks an "active namespace" (set by the mod loader around a

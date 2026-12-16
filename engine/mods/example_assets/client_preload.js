@@ -25,6 +25,11 @@
     // (the asset server injects preloads right after <body>). So we must wait for
     // it. There is no event for "engine globals are ready", so poll briefly and
     // give up rather than hang or throw.
+    /**
+     * Poll until the engine's asset API exists, then run fn.
+     * @param {() => void} fn - Callback to run once the engine is ready
+     * @param {number} attemptsLeft - Remaining poll attempts before giving up
+     */
     function whenEngineReady(fn, attemptsLeft) {
         if (typeof window.pAssetURL === "function") { fn(); return; }
         if (attemptsLeft <= 0) {
