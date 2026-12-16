@@ -147,17 +147,32 @@ class GameState {
 
     // -- Send/receive buffer helpers --------------------------------------------
     // These wrap the client sync buffers so mods never touch raw "core:*" keys.
-    // The buffers live under fixed internal keys (created by main.js/
-    // initialization.js outside mod code), so these helpers access them
-    // explicitly and only the MESSAGE KEYS inside get auto-namespaced.
+    // The buffer LOCATIONS are fixed core keys (["core:client_send_buffer"],
+    // ["core:server_receive_buffer"]), created by main.js/initialization.js
+    // outside mod code, so these helpers hit them via _rawGet/_rawSet. Only the
+    // MESSAGE KEY argument follow the same rule as set/get/exists: unqualified
+    // keys get the active mod namespace, qualified keys ("ns:key") pass through
+    // unchanged.
     /**
      * Add a key-value pair to the send buffer for this tick.
      *
      * The buffer is sent to the server once per tick and then cleared. The key
-     * is namespaced automatically ("mydata" -> "mymod:mydata"), so a mod can
-     * never collide with another mod's send keys.
-     * @param {string} key - Unqualified key to send under
+     * follows the same namespacing rule as set()/get()/exists(), applied to a
+     * single string instead of a key array:
+     * - No ":" -> prefixed with the ACTIVE mod namespace
+     *             ("mydata" -> "mymod:mydata"), so a mod can never collide with
+     *             another mod's send keys.
+     * - Contains ":" -> sent verbatim ("mymod:mydata" stays "mymod:mydata").
+     *
+     * This is NOT equivalent to an unqualified GameState key: an unqualified
+     * key also needs an active namespace, and throws without one. Mod code runs
+     * inside its namespace only while its script is eval()ed, so a caller that
+     * runs later (e.g. a DOM event handler) must either use a qualified key or
+     * wrap the call in pushNamespace()/popNamespace().
+     * @param {string} key - Message key; unqualified keys are auto-namespaced,
+     *                       keys containing ":" are used as-is
      * @param {*} value - Value to send
+     * @throws {Error} If key is unqualified and no namespace is active
      */
     addToSendBuffer(key, value) {
         const nsKey = this._resolveSingle(key);
@@ -177,9 +192,27 @@ class GameState {
      * Each tick the server pushes one payload dict per sync message; this
      * helper collects the values stored under this mod's namespaced key across
      * all buffered messages of the current tick.
-     * @param {string} [key] - Unqualified key to read (defaults to every key
-     *                         under this mod's namespace)
-     * @returns {Array} List of values received for that key this tick
+     *
+     * The key follows the same namespacing rule as set()/get()/exists(), applied
+     * to a single string instead of a key array:
+     * - No ":" -> matched as "<activeNamespace>:<key>" ("pos" -> "mymod:pos").
+     * - Contains ":" -> matched verbatim ("core:pos" looks for "core:pos").
+     *
+     * Matching is an exact key comparison, with no suffix or fallback search: a
+     * qualified key only matches if the server actually sent that exact key, so
+     * passing "mymod:pos" does not find messages sent as "mymod:pos" under a
+     * different namespace, nor does "pos" find "mymod:pos" when no namespace is
+     * active.
+     *
+     * Unlike addToSendBuffer(), a qualified key works without an active
+     * namespace, and the no-key form never throws.
+     * @param {string|null} [key=null] - Message key to filter on; unqualified
+     *                                   keys are auto-namespaced, keys
+     *                                   containing ":" are used as-is
+     * @returns {Array} With key: the values received under that key this tick.
+     *                  With key === null: { namespacedKey: value } objects for
+     *                  every message whose key starts with the active namespace
+     *                  (every message when no namespace is active).
      */
     readServerMessages(key = null) {
         const ns = this.currentNamespace();
@@ -236,9 +269,16 @@ class GameState {
 
     /**
      * Internal: resolve a single string key (not a key array) to its namespaced
-     * form.
+     * form, using the same rule as _resolve().
+     *
+     * A key containing ":" is returned unchanged. An unqualified key is
+     * prefixed with the active namespace, and THROWS if there is none — unlike
+     * _resolve(), which silently returns the raw key. The throw is deliberate:
+     * an unprefixed key would be sent to the server bare, where it can collide
+     * with another mod's key or with a core key.
      * @param {string} key
      * @returns {string}
+     * @throws {Error} If key is unqualified and no namespace is active
      */
     _resolveSingle(key) {
         if (typeof key !== 'string' || key.includes(":")) return key;
