@@ -16,6 +16,20 @@ It demonstrates, in one mod:
   * The server event hooks (core:on_mods_loaded, core:on_player_connect,
     core:tick, core:calculate_client_display, core:on_player_disconnect).
   * Creating and dispatching a mod's OWN custom event hook.
+  * PER-PLAYER DIVERGENCE — clients of the same server deliberately seeing
+    different things. See the "hallucination" section below.
+
+-- The hallucination demo ------------------------------------------------------
+"core:calculate_client_display" runs once per client per tick, with that
+client's name already in ["core:per_client_sync", "player"]. That is the whole
+trick: the server can send each client a different payload, so two players
+looking at the same world can be shown different things. Nothing about this is
+client-side lying — the server is the one telling different stories.
+
+One player is chosen, flagged in their per-player state
+(["core:players", <name>, "example_data", "hallucinating"]) and receives
+distorted display data. Everyone else receives the undistorted version. The
+flag lives in game state, so any other mod can read it and react.
 """
 
 from __future__ import annotations
@@ -31,6 +45,7 @@ from __future__ import annotations
 # the engine turns it into "example_mod:my_counter" for you. You never write
 # the prefix yourself.
 
+import math
 import time
 
 # -- Logging -------------------------------------------------------------------
@@ -183,6 +198,14 @@ def on_tick(gamestate: GameState, registry: Registry) -> None:
         if value is not None:
             log("  [example_mod] received '{}' from {}", value, msg["playerName"])
 
+        # The hallucination toggle on the client HUD. The click is just a normal
+        # send-buffer message; the SERVER decides who hallucinates, and the
+        # requester need not be (and usually will not be) the chosen player.
+        # That asymmetry is the point: you can't tell whether pressing it is
+        # about to affect you until it does.
+        if data.get("example_mod:hallucinate_toggle"):
+            toggle_hallucination(gamestate, registry)
+
     # Keep and broadcast a rolling counter so every client sees the same value.
     count = gamestate.get(["world_count"], 0) + 1
     gamestate.set(["world_count"], count, override=True)
@@ -196,19 +219,153 @@ def on_tick(gamestate: GameState, registry: Registry) -> None:
 
 
 # --------------------------------------------------------------------------
-# core:calculate_client_display
+# core:calculate_client_display — per-player divergence
 #
 # Fires once per client per tick. Only the "current" client is being computed;
 # its name is in ["core:per_client_sync", "player"]. Push data with
-# add_to_client_sync; it is sent to THAT client every tick.
+# add_to_client_sync; it is sent to THAT client and no other.
+#
+# This is where per-player divergence happens: every value below is computed
+# fresh for the one client being served, so the same world can produce a
+# different picture for each player.
 # --------------------------------------------------------------------------
+
+# Distortion applied to a hallucinating player's "drift". The display drifts by
+# this many units on each axis, phase-shifted so the motion is a slow wander
+# rather than a straight slide.
+HALLUCINATION_AMPLITUDE = 1.5
+
+
+def _online_players(gamestate: GameState) -> list:
+    """Return the names of players that currently have a ready connection.
+
+    Choosing a victim needs the whole player set, which core:calculate_client_display
+    does not provide (it only tells us about the one client being served).
+
+    CORE DOES NOT TRACK THIS FOR US. ["core:players", <name>, "online"] is
+    written by the `connect_guard` mod, not by core, and core only ever sets it
+    to False (on disconnect). In a bare engine there is no connect_guard, so
+    that flag never becomes True and cannot be relied on here. Instead we treat
+    a player entry as present when it has a "pos" — a bare engine has no
+    player_position mod either, so fall back to any per-player dict that is not
+    core's own bookkeeping.
+
+    Being approximate is fine for a demo: the display pass simply skips a
+    player that turns out not to be connected (on_calculate_client_display is
+    only ever called for real clients), so the worst case is picking someone
+    who left and having the toggle clear itself.
+    """
+    players = gamestate.get(["core:players"], {}) or {}
+    online = []
+    if not isinstance(players, dict):
+        return online
+    for name, entry in players.items():
+        # Core stores bookkeeping entries here too ("newPlayerName",
+        # "disconnectPlayerName"), which are strings, not dicts. Skip them.
+        if not isinstance(entry, dict):
+            continue
+        # Explicitly offline wins over everything else.
+        if entry.get("online") is False:
+            continue
+        online.append(name)
+    return sorted(online)
+
+
+def toggle_hallucination(gamestate: GameState, registry: Registry) -> None:
+    """Toggle the hallucination demo on or off.
+
+    ON  — chooses one connected player at random and flags them as
+          hallucinating. Any previously flagged player is cleared, so exactly
+          one player hallucinates at a time.
+    OFF — clears whoever is currently flagged.
+
+    The flag is ordinary per-player game state, so it is visible to every other
+    mod — this is the difference between "the client drew something odd" and
+    "the server says this player is hallucinating", and only the latter is
+    something other systems can reason about.
+    """
+    import random
+
+    previous = gamestate.get(["hallucination", "target"])
+    active = gamestate.get(["hallucination", "active"], False)
+    if active:
+        # -- Toggle OFF ------------------------------------------------------
+        # Clears whoever is flagged. If they already left, _clear_hallucination
+        # is a no-op and the toggle still turns off, so a disconnected victim
+        # can never leave the demo stuck ON.
+        _clear_hallucination(gamestate, previous)
+        gamestate.set(["hallucination", "active"], False, True)
+        gamestate.set(["hallucination", "target"], "", True)
+        log("  [example_mod] hallucination OFF — '{}' recovered", previous)
+        return
+
+    # -- Toggle ON -----------------------------------------------------------
+    online = _online_players(gamestate)
+    if not online:
+        log("  [example_mod] hallucination requested but nobody is connected", level="warn")
+        return
+
+    # Clear any stale victim (e.g. from a previous session) before choosing.
+    if previous:
+        _clear_hallucination(gamestate, previous)
+
+    victim = random.choice(online)
+    gamestate.initialize(["core:players", victim, "example_data"], {"joined_at": time.time(), "score": 0})
+    gamestate.set(["core:players", victim, "example_data", "hallucinating"], True, True)
+    gamestate.set(["hallucination", "active"], True, True)
+    gamestate.set(["hallucination", "target"], victim, True)
+    gamestate.set(["hallucination", "since"], time.time(), True)
+
+    # Logged to the SERVER console only. The victim is deliberately not told
+    # they have been chosen — that is the point of the demo.
+    log("  [example_mod] hallucination ON — '{}' is now hallucinating", victim)
+
+
+def _clear_hallucination(gamestate: GameState, player: str) -> None:
+    """Clear a player's hallucination flag, if their per-player state exists."""
+    if player and gamestate.exists(["core:players", player, "example_data"]):
+        gamestate.set(["core:players", player, "example_data", "hallucinating"], False, True)
+
+
+
 def on_calculate_client_display(gamestate: GameState, registry: Registry) -> None:
-    """Send the current client its own copy of this mod's per-player data."""
+    """Send the current client its own copy of this mod's per-player data.
+
+    Every client gets "score". Only the flagged client gets a non-zero
+    "hallucinating" value plus a distorted "drift" — so the same mod, on the
+    same tick, tells two players different things.
+    """
     player = gamestate.get(["core:per_client_sync", "player"])
     if not player:
         return
     score = gamestate.get(["core:players", player, "example_data", "score"], 0)
     gamestate.add_to_client_sync("score", score)
+
+    hallucinating = bool(
+        gamestate.get(["core:players", player, "example_data", "hallucinating"], False)
+    )
+
+    # Compute the drift for THIS client only.
+    drift = {"x": 0.0, "y": 0.0, "z": 0.0}
+    if hallucinating:
+        # Time since this player was chosen, so the effect ramps in from zero
+        # rather than snapping the world sideways on the first tick.
+        since = gamestate.get(["hallucination", "since"], 0.0) or 0.0
+        t = max(time.time() - since, 0.0)
+        # Slower-than-real wobble on each axis, out of phase, so the world
+        # creeps and swims instead of sliding rigidly.
+        drift["x"] = HALLUCINATION_AMPLITUDE * math.sin(t * 1.1) * (1.0 - math.exp(-t))
+        drift["y"] = HALLUCINATION_AMPLITUDE * 0.4 * math.sin(t * 1.7 + 1.0) * (1.0 - math.exp(-t))
+        drift["z"] = HALLUCINATION_AMPLITUDE * math.cos(t * 0.9) * (1.0 - math.exp(-t))
+
+    # Always sent, so the client can rely on the key existing: a recovered
+    # player receives an explicit zero and snaps back, rather than keeping the
+    # last offset forever because the message simply stopped arriving.
+    gamestate.add_to_client_sync("hallucination", {
+        "active": hallucinating,
+        "drift": drift,
+    })
+
 
 
 # --------------------------------------------------------------------------
@@ -225,6 +382,14 @@ def on_player_disconnect(gamestate: GameState, registry: Registry) -> None:
     # Demonstrate `exists` before doing cleanup.
     if gamestate.exists(["core:players", player, "example_data"]):
         log("  [example_mod] cleaning up per-player state for '{}'", player)
+
+    # If the hallucinating player leaves, turn the demo off rather than leaving
+    # it flagging a player who is no longer here to see anything.
+    if gamestate.get(["hallucination", "target"], "") == player:
+        gamestate.set(["hallucination", "active"], False, True)
+        gamestate.set(["hallucination", "target"], "", True)
+        log("  [example_mod] hallucinating player left — hallucination OFF")
+
     # (No need to delete anything here on the server; per-player state is
     #  replaced on next connect. Show that the registry can be queried too.)
     hook = registry.get_handler("my_event")

@@ -45,6 +45,17 @@ Use `gameState.add_to_client_sync(key, value)` to contribute data. In the
 connect case it's delivered as a one-time `core:init`; in the display case it's
 sent every tick.
 
+`core:calculate_client_display` fires **once per client per tick**, so it is
+also where you make clients see *different* things. Each dispatch covers one
+client (its name is in `["core:per_client_sync", "player"]`), and
+`add_to_client_sync` delivers only to that client. Compute the value per player
+and two people in the same world are told different stories.
+
+`example_mod` demonstrates this with a "Hallucinate" toggle: it flags one random
+player in their per-player state (`["core:players", <name>, "example_data",
+"hallucinating"]`) and sends only that player a distorted display payload.
+Because the flag is ordinary game state, other mods can read it too.
+
 **`core:on_player_disconnect`**
 Read `["core:players", "disconnectPlayerName"]` to know who left. The entry is
 cleared after the hook returns.

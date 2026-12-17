@@ -9,6 +9,10 @@
  *   * gameState   — get / set / initialize / exists, input (isKeyDown),
  *                   addToSendBuffer (out), readServerMessages (in).
  *   * uiRegistry  — createView (bound handle), bindEvent, register_style.
+ *   * PER-CLIENT DIVERGENCE — the "Hallucinate" toggle asks the server to make
+ *                   one random player see a distorted world. Every client gets
+ *                   the same message key with a DIFFERENT payload, so only the
+ *                   chosen player's screen changes. See apply_hallucination().
  *
  * IMPORTANT — engine hooks vs. namespaced names:
  *   Engine hooks are always fully qualified ("core:tick", "core:init", ...).
@@ -30,6 +34,23 @@ const styleId = uiRegistry.register_style(`
     .example-hud { position: fixed; bottom: 12px; left: 12px; max-width: 260px; }
     .example-hud .ui-row { margin-top: 6px; }
     .example-hud .ui-count { font-weight: bold; }
+    .example-hud .example-toggle { margin-top: 6px; }
+    .example-hud .example-toggle[data-active="true"] { background: #a33; }
+    /* Body-level distortion, applied only on a hallucinating client. Kept
+       subtle: a warp that makes the HUD unreadable is not a demo, it is a bug. */
+    body.example-hallucinating #ui-root,
+    body.example-hallucinating canvas {
+        filter: hue-rotate(-25deg) saturate(1.6) contrast(1.15);
+    }
+    body.example-hallucinating canvas {
+        animation: example-swim 7s ease-in-out infinite;
+    }
+    @keyframes example-swim {
+        0%, 100% { transform: scale(1.00) skew(0deg, 0deg); }
+        25%      { transform: scale(1.01) skew(0.6deg, -0.4deg); }
+        50%      { transform: scale(1.02) skew(-0.5deg, 0.5deg); }
+        75%      { transform: scale(1.01) skew(0.3deg, 0.6deg); }
+    }
 `);
 
 // --------------------------------------------------------------------------
@@ -52,6 +73,7 @@ function build_hud(ui, args, container) {
             <div class="ui-row"><span>My score</span><span data-score>0</span></div>
             <div class="ui-row"><span>Facing</span><span data-facing>0</span></div>
             <button class="ui-btn example-hit" data-hit>Add to score</button>
+            <button class="ui-btn example-toggle" data-hallucinate>Hallucinate: off</button>
         </div>
     `;
 }
@@ -83,6 +105,70 @@ function score_pressed(payload, ui) {
 // that re-enters it when fired by the click.
 uiRegistry.on("score_pressed", score_pressed);
 hud.on("[data-hit]", "click", uiRegistry.bindEvent("score_pressed"));
+
+// --------------------------------------------------------------------------
+// Hallucination toggle.
+//
+// The button does NOT decide anything. It only asks the server to toggle the
+// demo; the server picks which player hallucinates. So a click may affect
+// somebody else entirely, or nobody if you are the only player. The button's
+// label reflects whether the demo is globally ON (learned from the server's
+// per-player "hallucination" message), not whether *you* are the victim.
+// --------------------------------------------------------------------------
+/**
+ * Ask the server to flip the hallucination demo on/off.
+ * @param {*} payload
+ * @param {UIRegistry} ui
+ */
+function hallucinate_pressed(payload, ui) {
+    gameState.addToSendBuffer("hallucinate_toggle", true);
+}
+
+uiRegistry.on("hallucinate_pressed", hallucinate_pressed);
+hud.on("[data-hallucinate]", "click", uiRegistry.bindEvent("hallucinate_pressed"));
+
+/**
+ * Apply this client's own hallucination state.
+ *
+ * The server sends "hallucination" every tick to every client, but each client
+ * is sent a DIFFERENT payload: only the chosen player's has active === true and
+ * a non-zero drift. So this function is where two players looking at the same
+ * world end up seeing different things.
+ *
+ * @param {GameState} gameState
+ * @param {boolean} active  Whether THIS client is the hallucinating one
+ * @param {{x:number,y:number,z:number}} drift  Offset to add to displayed objects
+ */
+function apply_hallucination(gameState, active, drift) {
+    document.body.classList.toggle("example-hallucinating", active);
+
+    const btn = hud.el && hud.el.querySelector("[data-hallucinate]");
+    if (btn) {
+        btn.textContent = active ? "Hallucinating!" : "Hallucinate: off";
+        btn.setAttribute("data-active", active ? "true" : "false");
+    }
+
+    if (!active) {
+        // Recovered: hand back a zeroed offset so anything reading it resets.
+        gameState.set(["drift"], { x: 0, y: 0, z: 0 }, true);
+        return;
+    }
+
+    gameState.set(["drift"], drift, true);
+
+    // Displace the scene object that is flagged for relative display, if a
+    // scene mod provided one. This is the "server tells different clients
+    // different stories" half of the demo: the same object, drawn somewhere
+    // else, for one player only. Guarded because a bare engine has no scene.
+    if (window.scene) {
+        const subject = window.scene.getObjectByName("exampleSubject");
+        if (subject) {
+            subject.position.x += drift.x;
+            subject.position.y += drift.y;
+            subject.position.z += drift.z;
+        }
+    }
+}
 
 // --------------------------------------------------------------------------
 // core:init
@@ -126,6 +212,17 @@ function on_tick(gameState, wsRegistry) {
     if (scores.length) {
         gameState.set(["score"], scores[scores.length - 1], true);
         hud.set("[data-score]", String(scores[scores.length - 1]));
+    }
+
+    // Per-client hallucination state. Each client receives its OWN copy, so
+    // this read is where players diverge: the chosen player's payload has
+    // active === true, everyone else's has active === false.
+    const hallucinations = gameState.readServerMessages("hallucination");
+    if (hallucinations.length) {
+        const h = hallucinations[hallucinations.length - 1];
+        if (h && typeof h === "object") {
+            apply_hallucination(gameState, h.active === true, h.drift || { x: 0, y: 0, z: 0 });
+        }
     }
 
     // Collect input and push it to the send buffer. The key is auto-namespaced
@@ -185,6 +282,7 @@ wsRegistry.register_handler("my_event", on_my_event, "handle-my-event");
  * @param {Registry} wsRegistry
  */
 function on_disconnect(gameState, wsRegistry) {
+    document.body.classList.remove("example-hallucinating");
     hud.unmount();
     uiRegistry.clearStyles();
     console.log("[example_mod] cleaned up client UI on disconnect.");
