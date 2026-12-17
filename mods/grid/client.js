@@ -55,17 +55,20 @@ function getGridFloor() {
 function displayGrid(gameState, wsRegistry) {
     const obj = gameState.get(["relDis:curObj"]);
     if (!obj || obj["id"] !== GRID_ID) return;
-
     const grid = getGridFloor();
     const player = obj["player"] || { x: 0, z: 0 };
-    const snappedX = Math.round(player["x"] / GRID_SIZE) * GRID_SIZE;
-    const snappedZ = Math.round(player["z"] / GRID_SIZE) * GRID_SIZE;
+    // const snappedX = Math.round(player["x"] / GRID_SIZE) * GRID_SIZE;
+    // const snappedZ = Math.round(player["z"] / GRID_SIZE) * GRID_SIZE;
 
+    //The snapped versions tile the grid on client side with the server still believing it is at 0,0,0
     // Vertical offset is applied exactly: the player can leave the ground plane.
     // Horizontal adds the snap shift to the relative offset.
-    grid.position.x = obj["x"] + snappedX;
+    // grid.position.x = obj["x"] + snappedX;
+    // grid.position.y = obj["y"];
+    // grid.position.z = obj["z"] + snappedZ;
+    grid.position.x = obj["x"];
     grid.position.y = obj["y"];
-    grid.position.z = obj["z"] + snappedZ;
+    grid.position.z = obj["z"];
 }
 
 /**

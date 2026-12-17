@@ -47,7 +47,8 @@ function initialize(gameState, wsRegistry) {
  */
 function updateRelObj(gameState, wsRegistry) {
     const relObj = gameState.readServerMessages("displayObj");
-    for (const obj of relObj) {
+    if (relObj.length === 0) return;
+    for (const obj of relObj[0]) {
         gameState.set(["curObj"], obj);
         wsRegistry.dispatch("relDis:displayObj", gameState);
     }
