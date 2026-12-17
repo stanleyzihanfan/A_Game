@@ -30,16 +30,18 @@ def handle_connect_request(gamestate, registry):
       reason:   Human-readable rejection reason (used by core for logging)
       code:     WebSocket close code to use on rejection
 
-    Accepting also creates the player's state entry (first login) or flips the
-    existing player back online; rejecting leaves the stored online flag alone.
+    Accepting creates the player's state entry on first login. It does NOT flip
+    the online flag — core owns that (see the note at the bottom of the branch
+    chain). Rejecting leaves the stored online flag alone.
 
     Stale sessions
     --------------
-    `online` is an in-memory flag, and it is cleared by the socket handler's
-    cleanup when a connection closes. A connection that died without a close
-    frame (network drop, killed client) is cleaned up by the server's liveness
-    reaper, and core already discards an abandoned record before dispatching
-    this hook — so by the time we look, `online` reflects reality.
+    `online` is core-owned state: core sets it once a connection's handshake
+    fully completes, and clears it when the socket handler's cleanup runs or the
+    liveness reaper drops the record. A connection that died without a close
+    frame (network drop, killed client) is therefore cleaned up before it can
+    hold the flag, and core discards an abandoned record before dispatching this
+    hook — so by the time we look, `online` reflects reality.
 
     This handler therefore stays a plain policy decision: it never inspects
     sockets. If `online` is somehow still set, the session is genuinely live
@@ -52,7 +54,6 @@ def handle_connect_request(gamestate, registry):
 
     # New player: create the state entry and accept.
     if not gamestate.exists(["core:players", playerName]):
-        gamestate.set(["core:players", playerName, "online"], True, True)
         gamestate.set(["core:players", playerName, "password"], psw, True)
         request["approved"] = True
         request["reason"] = None
@@ -67,9 +68,16 @@ def handle_connect_request(gamestate, registry):
         request["approved"] = False
         request["reason"] = "Incorrect Password"
         request["code"] = 1000
-    # Correct password: accept and mark online.
+    # Correct password: accept.
+    #
+    # NOTE: the online flag is NOT set here any more. Core marks the player
+    # online itself once the handshake fully completes (see server/core.py,
+    # handshake step 5), and clears it on disconnect/reap. This mod was the only
+    # writer of the True half, which meant a bare engine — with no connect_guard
+    # — never had any player marked online, so mods asking "is this player
+    # connected?" silently found nobody. Owning the flag in core means it works
+    # whether or not this mod is loaded. The guard stays a pure READER of it.
     else:
-        gamestate.set(["core:players", playerName, "online"], True)
         request["approved"] = True
         request["reason"] = None
         request["code"] = None

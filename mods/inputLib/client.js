@@ -133,10 +133,8 @@ function changeSpeed(delta, sensitivity) {
     speed -= delta * sensitivity;
     speed = Math.max(speed, 0);
     gameState.set(["core:playerData", "speed"], speed);
-    // #debug only exists in the engine frontend page; a bare getElementById()
-    // would throw TypeError off that page and abort the calling handler.
-    const debugEl = document.getElementById("debug");
-    if (debugEl) debugEl.textContent = "Speed: " + speed;
+    // The readout is owned by the player_position mod, which polls this value;
+    // nothing here needs to know where (or whether) one is displayed.
     return speed;
 }
 
@@ -503,8 +501,6 @@ if (!IS_TOUCH) {
             return;
         }
         gameState.set(["core:playerData", "speed"], speed);
-        const debugEl = document.getElementById("debug");
-        if (debugEl) debugEl.textContent = "Speed: " + speed;
     }
 
     /**

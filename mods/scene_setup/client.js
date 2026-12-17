@@ -53,19 +53,12 @@ window.scene.add(new THREE.AmbientLight(0xffffff, 0.4));
 // grid is added to.
 
 // -- Voxel definition ----------------------------------------------------------
+// Shared geometry + materials. No voxel is placed by this mod: every block in
+// the world is a relative-display object, created and positioned by the mods
+// that own it (mods/grid/ places the scattered test cubes on relDis's hook).
 window.voxelGeo = new THREE.BoxGeometry(1, 1, 1);
 window.voxelMat = new THREE.MeshLambertMaterial({ color: 0x4a90d9 });
 window.edgeMat  = new THREE.LineBasicMaterial({ color: 0x1a3a5c });
-
-// Static reference voxel. Deliberately NEVER repositioned: it is the control in
-// the relative-display test. If the camera were really flying forward, this
-// block would visibly shrink and slide past; it staying pinned to the same
-// screen position while the world scrolls proves the camera is stationary and
-// only relative-display objects move.
-const voxelTest=new THREE.Mesh(voxelGeo,voxelMat);
-voxelTest.name="staticTestVoxel";
-voxelTest.position.set(2,2,0);
-window.scene.add(voxelTest);
 
 // -- Renderer-scoped helpers ---------------------------------------------------
 // These used to live in client/scripts/main.js, but they are renderer-specific.

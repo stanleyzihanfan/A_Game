@@ -125,6 +125,11 @@ def updatePlayerPosition(gamestate: GameState, registry: Registry) -> None:
 # (carrying the absolute player position on each object as "player"). The old
 # "grid_pos" message and its client-side consumer have been removed with the
 # grid's move into a relDis addon.
+#
+# The speed readout is likewise client-side only, by design: the number it shows
+# is the player's own setting, held in the client's local ["core:playerData",
+# "speed"]. Round-tripping that through the server would add a tick of latency
+# and let the readout disagree with the value the client is actually using.
 
 
 def register(registry: Registry) -> None:
