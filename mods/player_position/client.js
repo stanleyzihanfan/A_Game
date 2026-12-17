@@ -14,9 +14,9 @@
 
 /**
  * Apply yaw and pitch to the Three.js camera
- * @param {GameState} gameState 
- * @param {Registry} wsRegistry 
- */ 
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
+ */
 function update_camera_rotation(gameState, wsRegistry) {
     camera.rotation.order = "YXZ";
     camera.rotation.y = gameState.get(["core:playerData", "yaw"]);
@@ -25,13 +25,13 @@ function update_camera_rotation(gameState, wsRegistry) {
 
 /**
  * Collect held-movement keys and current yaw/speed into the send buffer
- * @param {GameState} gameState 
- * @param {Registry} wsRegistry 
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
  */
 function update_player_move_data(gameState, wsRegistry) {
     const moveState = {};
     moveState.yaw = gameState.get(["core:playerData", "yaw"]);
-    moveState.pitch = gameState.get(["core:playerData","pitch"]);
+    moveState.pitch = gameState.get(["core:playerData", "pitch"]);
     moveState.forward = gameState.isKeyDown("KeyW");
     moveState.back = gameState.isKeyDown("KeyS");
     moveState.left = gameState.isKeyDown("KeyA");
@@ -43,43 +43,45 @@ function update_player_move_data(gameState, wsRegistry) {
 }
 
 /**
- * Apply authoritative position data sent back from the server
- * @param {GameState} gameState 
- * @param {Registry} wsRegistry 
+ * @param {GameState} gameState
+ * @param {Registry} wsRegistry
  */
-function update_player_position(gameState, wsRegistry) {
-    for (const playerposdata of gameState.readServerMessages("grid_pos")) {
-        const grid=window.scene.getObjectByName("gridFloor");
-        grid.position.x=-playerposdata["x"];
-        grid.position.y=-playerposdata["y"];
-        grid.position.z=-playerposdata["z"];
-    }
-}
-
-/**
- * @param {GameState} gameState 
- * @param {Registry} wsRegistry 
- */
-function initialize_player_position(gameState, wsRegistry){
+function initialize_player_position(gameState, wsRegistry) {
     for (const playerPosData of gameState.readServerMessages("pos")) {
+        // The camera stays pinned at the origin for the whole session. Movement
+        // is shown by translating the world instead: relativeDisplayLib sends
+        // objects relative to the player ("relDis:displayObj" addons such as
+        // the grid move by minus this position). Only the look direction is
+        // applied here.
         camera.position.x = 0;
         camera.position.y = 0;
         camera.position.z = 0;
         // Persist the look direction into player data so the first-person
         // control state matches where the server thinks the player is facing.
         if (typeof playerPosData["yaw"] === "number") {
-            gameState.set(["core:playerData","yaw"],playerPosData["yaw"]);
+            gameState.set(["core:playerData", "yaw"], playerPosData["yaw"]);
             camera.rotation.y = playerPosData["yaw"];
         }
         if (typeof playerPosData["pitch"] === "number") {
-            gameState.set(["core:playerData","pitch"],playerPosData["pitch"]);
+            gameState.set(["core:playerData", "pitch"], playerPosData["pitch"]);
             camera.rotation.x = playerPosData["pitch"];
         }
         camera.rotation.order = "YXZ";
     }
 }
 
-wsRegistry.register_handler("core:update_camera", update_camera_rotation, "updateCameraRotation");
-wsRegistry.register_handler("core:tick", update_player_move_data, "updatePlayerMoveData");
-wsRegistry.register_handler("core:tick", update_player_position, "updatePlayerPos");
-wsRegistry.register_handler("core:init", initialize_player_position, "initPlayerPos");
+wsRegistry.register_handler(
+    "core:update_camera",
+    update_camera_rotation,
+    "updateCameraRotation",
+);
+wsRegistry.register_handler(
+    "core:tick",
+    update_player_move_data,
+    "updatePlayerMoveData",
+);
+wsRegistry.register_handler(
+    "core:init",
+    initialize_player_position,
+    "initPlayerPos",
+);

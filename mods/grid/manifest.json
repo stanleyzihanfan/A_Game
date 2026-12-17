@@ -1,0 +1,18 @@
+{
+    "modID": "grid",
+    "namespace": "grid",
+    "name": "Relative Grid Floor",
+    "version": "0.1.0-alpha",
+    "description": "Displays the floor grid as a relative-display object via relativeDisplayLib.",
+    "author": "Eyeseminal",
+    "backend_py": "main.py",
+    "client_js": "client.js",
+    "enabled": true,
+    "dependencies": [
+        "relativeDisplayLib"
+    ],
+    "optional_dependencies": [
+        "scene_setup"
+    ],
+    "incompatibilities": []
+}

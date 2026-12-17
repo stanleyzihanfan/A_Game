@@ -10,6 +10,7 @@ prefixed with it at load time — e.g. "movement_handler" becomes
 "player_position:movement_handler". Core keys ("core:...") are always
 explicitly qualified and pass through untouched.
 """
+
 from __future__ import annotations
 
 import math
@@ -32,14 +33,17 @@ if TYPE_CHECKING:
     from engine.server.game_state import GameState
     from engine.server.ws_registry import Registry
 
+
 # Debug helper (not registered): standalone scratch-pads for debugging the
 # send/receive buffer helpers. Kept as reference.
 def testclient_server(gamestate: GameState, registry: Registry) -> None:
     for entry in gamestate.get_client_messages():
         print(entry)
 
+
 def testserver_client(gamestate: GameState, registry: Registry) -> None:
     gamestate.add_to_broadcast("testsend", "Sent from Server")
+
 
 # -- Connect handler --------------------------------------------------------------
 # Runs on the core:on_player_connect hook: gives a newly connected player its
@@ -48,12 +52,18 @@ def testserver_client(gamestate: GameState, registry: Registry) -> None:
 def onConnect(gamestate: GameState, registry: Registry) -> None:
     """Set up default position, speed, and yaw for a newly connected player."""
     newPlayerName = gamestate.get(["core:players", "newPlayerName"])
-    gamestate.initialize(["core:players", newPlayerName, "pos"], {"x": 0, "y": 0, "z": 0, "pitch":0, "yaw":0})
+    gamestate.initialize(
+        ["core:players", newPlayerName, "pos"],
+        {"x": 0, "y": 0, "z": 0, "pitch": 0, "yaw": 0},
+    )
     gamestate.initialize(["core:players", newPlayerName, "speed"], 8)
     gamestate.initialize(["core:players", newPlayerName, "yaw"], 0)
     gamestate.initialize(["core:players", newPlayerName, "pitch"], 0)
     # Deliver the initialized player state as a one-time init message.
-    gamestate.add_to_client_sync("pos", gamestate.get(["core:players", newPlayerName, "pos"]))
+    gamestate.add_to_client_sync(
+        "pos", gamestate.get(["core:players", newPlayerName, "pos"])
+    )
+
 
 # -- Movement handler --------------------------------------------------------------
 # Runs on the core:tick hook once per tick: reads each client's movement input
@@ -80,31 +90,45 @@ def updatePlayerPosition(gamestate: GameState, registry: Registry) -> None:
         dist = speed * gamestate.get(["core:tickRate"])
         dx = dz = dy = 0.0
 
-        if positionUpdateData["forward"]: dx += fx * dist; dz += fz * dist
-        if positionUpdateData["back"]:    dx -= fx * dist; dz -= fz * dist
-        if positionUpdateData["left"]:    dx -= rx * dist; dz -= rz * dist
-        if positionUpdateData["right"]:   dx += rx * dist; dz += rz * dist
-        if positionUpdateData["up"]:      dy += dist
-        if positionUpdateData["down"]:    dy -= dist
+        if positionUpdateData["forward"]:
+            dx += fx * dist
+            dz += fz * dist
+        if positionUpdateData["back"]:
+            dx -= fx * dist
+            dz -= fz * dist
+        if positionUpdateData["left"]:
+            dx -= rx * dist
+            dz -= rz * dist
+        if positionUpdateData["right"]:
+            dx += rx * dist
+            dz += rz * dist
+        if positionUpdateData["up"]:
+            dy += dist
+        if positionUpdateData["down"]:
+            dy -= dist
 
         # Save position & look direction so it persists in game state
         pos = gamestate.get(["core:players", data["playerName"], "pos"])
-        pos["x"] += dx; pos["y"] += dy; pos["z"] += dz
+        pos["x"] += dx
+        pos["y"] += dy
+        pos["z"] += dz
         pos["yaw"] = yaw
         pos["pitch"] = positionUpdateData["pitch"]
         gamestate.set(["core:players", data["playerName"], "pos"], pos)
 
+
 # -- Per-client display sync --------------------------------------------------------
-# Runs on the core:calculate_client_display hook: injects the current player's
-# position into the per-client sync payload so it can be sent back to that client.
-def sendPlayerPosData(gamestate: GameState, registry: Registry) -> None:
-    """Inject the current player's position into the per-client sync payload."""
-    player = gamestate.get(["core:per_client_sync", "player"])
-    pos = gamestate.get(["core:players", player, "pos"])
-    
-    gamestate.add_to_client_sync("grid_pos", pos)
+# There is deliberately NO display handler here any more. The player's position
+# reaches the client through relativeDisplayLib instead: this mod writes it to
+# ["core:players", <name>, "pos"] on core:tick, and relDis reads that same key
+# during core:calculate_client_display to compute relative object positions
+# (carrying the absolute player position on each object as "player"). The old
+# "grid_pos" message and its client-side consumer have been removed with the
+# grid's move into a relDis addon.
+
 
 def register(registry: Registry) -> None:
-    registry.register_handler("core:on_player_connect", onConnect, "initialize-player-state")
+    registry.register_handler(
+        "core:on_player_connect", onConnect, "initialize-player-state"
+    )
     registry.register_handler("core:tick", updatePlayerPosition, "update-player-pos")
-    registry.register_handler("core:calculate_client_display", sendPlayerPosData, "send-player-pos-data")

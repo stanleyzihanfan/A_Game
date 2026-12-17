@@ -3,8 +3,11 @@
  *
  * Owns all the Three.js scene setup that used to live inline in
  * client/scripts/pre_initialization.js: scene/renderer/camera, lighting, the
- * grid floor, and voxel geometry + materials. It also owns the window resize
- * handler so the renderer and camera stay in sync.
+ * static reference voxel, and voxel geometry + materials. It also owns the
+ * window resize handler so the renderer and camera stay in sync.
+ *
+ * The grid floor is NOT here: it is a relative-display object owned by
+ * relativeDisplayLib's "grid" addon. See the grid floor section below.
  *
  * Because mod client scripts are eval()'d (see initialization.js
  * onSocketMessage -> "load_mod_js"), top-level `const`/`let` here would NOT be
@@ -44,15 +47,23 @@ window.scene.add(sun);
 window.scene.add(new THREE.AmbientLight(0xffffff, 0.4));
 
 // -- Grid floor ----------------------------------------------------------------
-const grid=new THREE.GridHelper(40,40,0x444444, 0x222222);
-grid.name="gridFloor";
-window.scene.add(grid);
+// NOT built here any more. The grid is a relative-display object, so it is
+// created and moved by relativeDisplayLib's "grid" addon (mods/grid/), which
+// registers on the "relDis:displayObj" hook. This mod only owns the scene the
+// grid is added to.
 
 // -- Voxel definition ----------------------------------------------------------
 window.voxelGeo = new THREE.BoxGeometry(1, 1, 1);
 window.voxelMat = new THREE.MeshLambertMaterial({ color: 0x4a90d9 });
 window.edgeMat  = new THREE.LineBasicMaterial({ color: 0x1a3a5c });
+
+// Static reference voxel. Deliberately NEVER repositioned: it is the control in
+// the relative-display test. If the camera were really flying forward, this
+// block would visibly shrink and slide past; it staying pinned to the same
+// screen position while the world scrolls proves the camera is stationary and
+// only relative-display objects move.
 const voxelTest=new THREE.Mesh(voxelGeo,voxelMat);
+voxelTest.name="staticTestVoxel";
 voxelTest.position.set(2,2,0);
 window.scene.add(voxelTest);
 
