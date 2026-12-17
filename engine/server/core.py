@@ -233,10 +233,13 @@ def _drop_connection(playerName, reason="stale"):
     socket may already be half-dead, so failures are ignored and the in-memory
     bookkeeping is what actually matters.
 
-    This must clear `["core:players", <name>, "online"]` itself. The flag is
-    what connect_guard consults, and the reaper drops records for connections
-    whose handler thread may never resume — so relying on that thread's
-    `finally` block to clear it would leave the name permanently unusable.
+    This must clear `["core:players", <name>, "online"]` itself. The reaper
+    drops records for connections whose handler thread may never resume — so
+    relying on that thread's `finally` block to clear it would leave the name
+    permanently unusable. Clearing it here (one of the two places core owns the
+    flag, the other being the `finally` cleanup) keeps the published flag
+    truthful for every reader: the connect-guard and any mod that asks "is this
+    player connected?".
 
     Callers should already hold active_connections_lock.
 
@@ -419,6 +422,25 @@ def server(ws):
             game_state.set(["core:players", "newPlayerName"], "")
         with active_connections_lock:
             active_connections[playerName]["status"] = "ready"
+        # -- Mark the player online ---------------------------------------------
+        # Set by CORE, not by a mod, and only now that the handshake has fully
+        # completed: the request was accepted, the mod scripts were streamed, the
+        # client finished loading and its one-time init was delivered. Setting it
+        # any earlier would advertise a session that can still fail and be torn
+        # down before it ever became ready.
+        #
+        # Written outside game_state._lock (released by the `with` above) but
+        # under active_connections_lock, so it stays in step with the
+        # `status = "ready"` transition it is paired with. set() acquires the
+        # state lock itself, so this cannot deadlock against the block above.
+        #
+        # This flag is the authoritative, mod-visible answer to "is this player
+        # connected?". It is cleared by _drop_connection() and by the socket
+        # handler's cleanup below. It used to have only its False half in core,
+        # with the True half living in the connect_guard mod — which meant it
+        # silently never became True in a bare engine. See the flag's
+        # documentation in docs/server_game_state.md.
+        game_state.set(["core:players", playerName, "online"], True, True)
 
         # -- Steady-state: forward client messages into the receive buffer -----
         # The tick loop consumes this buffer once per tick, letting mods read

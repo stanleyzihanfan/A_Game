@@ -237,37 +237,35 @@ HALLUCINATION_AMPLITUDE = 1.5
 
 
 def _online_players(gamestate: GameState) -> list:
-    """Return the names of players that currently have a ready connection.
+    """Return the names of players that are currently online.
 
-    Choosing a victim needs the whole player set, which core:calculate_client_display
-    does not provide (it only tells us about the one client being served).
+    Choosing a victim needs the whole player set, which
+    core:calculate_client_display does not provide (it only tells us about the
+    one client being served). So we ask core state instead.
 
-    CORE DOES NOT TRACK THIS FOR US. ["core:players", <name>, "online"] is
-    written by the `connect_guard` mod, not by core, and core only ever sets it
-    to False (on disconnect). In a bare engine there is no connect_guard, so
-    that flag never becomes True and cannot be relied on here. Instead we treat
-    a player entry as present when it has a "pos" — a bare engine has no
-    player_position mod either, so fall back to any per-player dict that is not
-    core's own bookkeeping.
+    ["core:players", <name>, "online"] is set to True by CORE once a player's
+    handshake fully completes, and cleared by core on disconnect or when the
+    reaper drops an abandoned connection. Both halves are core-owned, so this is
+    exact and works in a bare engine with no game mods loaded — which is the
+    point of this mod. (It used to be written by the connect_guard mod, so in a
+    bare engine it never became True and this function would have found nobody.)
 
-    Being approximate is fine for a demo: the display pass simply skips a
-    player that turns out not to be connected (on_calculate_client_display is
-    only ever called for real clients), so the worst case is picking someone
-    who left and having the toggle clear itself.
+    Reading core:players directly is also why we skip entries that are not
+    dicts: core stores its own bookkeeping there under string keys
+    ("newPlayerName", "disconnectPlayerName"), which are not players.
     """
     players = gamestate.get(["core:players"], {}) or {}
     online = []
     if not isinstance(players, dict):
         return online
     for name, entry in players.items():
-        # Core stores bookkeeping entries here too ("newPlayerName",
-        # "disconnectPlayerName"), which are strings, not dicts. Skip them.
         if not isinstance(entry, dict):
             continue
-        # Explicitly offline wins over everything else.
-        if entry.get("online") is False:
-            continue
-        online.append(name)
+        # Strictly True: a player who has connected before but is not connected
+        # now has online == False, and a name that has never completed a
+        # handshake has no flag at all. Neither is selectable.
+        if entry.get("online") is True:
+            online.append(name)
     return sorted(online)
 
 

@@ -100,7 +100,9 @@ document.addEventListener("wheel", (e) => {
     speed -= e.deltaY * FALLBACK_SCROLL_DIALATION;
     speed = Math.max(speed, 0);
     gameState.set(["core:playerData", "speed"], speed);
-    document.getElementById("debug").textContent = "Speed: " + speed;
+    // No DOM write here: the speed readout is owned by the player_position mod,
+    // which polls this state value. Writing an engine element here would make
+    // the engine depend on that feature's UI.
 });
 
 // -- Resize handler ------------------------------------------------------------

@@ -174,6 +174,31 @@ touch it directly.
   `core:client_receive_buffer`, `core:per_client_sync`) — do not read/write
   those directly; use the buffer helpers.
 
+### `["core:players", <name>, "online"]`
+
+Core owns this flag on both halves, so it is a reliable answer to **"is this
+player connected right now?"** — read it rather than inferring connectivity
+from other state (e.g. whether a player has a `pos`, or whether some other mod
+happened to set a marker).
+
+| Transition | Set by | When |
+|---|---|---|
+| `True` | core | The handshake fully completes: request accepted, mod scripts streamed, client sent `client_init_done`, one-time init delivered. |
+| `False` | core | On disconnect (socket handler cleanup), or when the liveness reaper / takeover path calls `_drop_connection`. |
+
+Notes:
+
+- A player who has **never** completed a handshake has **no** flag at all, so
+  read with `entry.get("online") is True` — not `entry["online"]`.
+- Entries under `core:players` are never deleted, so a player who left still
+  has a dict; only the flag tells you they are gone.
+- Core also stores bookkeeping under string keys in the same dict
+  (`"newPlayerName"`, `"disconnectPlayerName"`). Those values are strings, not
+  dicts — skip them when iterating.
+- Because core sets it, the flag works in a **bare engine** with no game mods
+  loaded. (It used to be written by the `connect_guard` mod, so outside a game
+  that shipped that mod it never became `True`.)
+
 ## Example
 
 ```python

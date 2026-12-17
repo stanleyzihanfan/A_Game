@@ -180,6 +180,53 @@ Rules to remember:
 The server is **authoritative**. A client mod can read shared state and send
 input, but the server decides what is true and broadcasts it back.
 
+### One truth, many views
+
+Authoritative does not mean identical. The server is the only authority, but it
+decides **per client** what to tell that client, so two players in the same
+world can legitimately be shown different things.
+
+This falls out of the sync design rather than being a special feature:
+
+- `add_to_broadcast(key, value)` queues one value for **every** client — the
+  shared, identical truth.
+- `add_to_client_sync(key, value)` queues a value for **one** client, the one
+  named in `["core:per_client_sync", "player"]` — a per-client view.
+
+`core:calculate_client_display` is dispatched once per ready client per tick,
+each time with a different current player, so a single handler naturally runs
+once for Alice and once for Bob. Compute the value per player and each gets a
+different picture; it is still the server that made that choice.
+
+```
+server state:  {grid at (0,0,0)}            <- one truth
+
+            ┌─ calculate_client_display (player = Alice) → {x: -12} → Alice sees it at -12
+            └─ calculate_client_display (player = Bob)   → {x:   0} → Bob   sees it at   0
+```
+
+Useful for, and abused for:
+
+| Legitimate | Deliberate divergence |
+|---|---|
+| Fog of war, visibility, LOD | Hallucinations, illusions, madness effects |
+| Player-relative coordinates | Two players "in the same room" but seeing different rooms |
+| Spectator/overview views | Tests that prove rendering is not cosmetic |
+
+Two rules keep this from turning into chaos:
+
+- **Record divergence in game state, not just in the payload.** If a player is
+  hallucinating, that belongs in their per-player state
+  (`["core:players", <name>, ...]`) where other mods can read it and react,
+  rather than being an anonymous offset inside one display message.
+- **Only the display path should diverge.** Anything authoritative —
+  collision, damage, inventory, survival — must use one shared truth, or the
+  clients stop being views of the same world and become separate worlds that
+  happen to share a socket.
+
+`example_mod` demonstrates both halves with its "Hallucinate" toggle; see
+[Example Mod](example_mod.md#per-client-divergence).
+
 ## 5. Ticks
 
 The server runs a fixed-timestep tick loop (default `0.05`s ≈ 20 ticks/s, see

@@ -16,7 +16,10 @@
 <!-- On coarse-pointer (touch) devices the input mod replaces the mouse/WASD
      controls with a virtual joystick + buttons above #ui-root. It can update
      this #info text itself via uiRegistry / gameState. -->
-<div id="debug">Speed: 8</div>
+<!-- The speed readout used to be hardcoded here as <div id="debug">Speed: 8</div>.
+     It is now owned by the player_position mod (mods/player_position/client.js),
+     which mounts it into #ui-root. The default "8" was duplicating that mod's own
+     default, and every speed writer had to know this engine DOM id to update it. -->
 <div id="errorlog"></div>
 
 <!-- UI mount point. Client mods register views against uiRegistry and mount

@@ -47,14 +47,8 @@ canvas {
     color: white; font: 14px monospace;
     text-shadow: 1px 1px 2px black;
 }
-#debug {
-    position: fixed;
-    top: 10px;
-    right: 10px;
-    color: white;
-    font: 14px monospace;
-    text-shadow: 1px 1px 2px black;
-}
+/* #debug (the hardcoded speed readout) used to live here. It moved into the
+   player_position mod, which injects its own .pp-speed style at runtime. */
 /* Sits ABOVE the renderer canvas (which scene_setup appends to <body> with
    position:fixed;inset:0 and no z-index) and above #ui-root (100), so a mod
    load error stays readable instead of being painted over the moment the
@@ -140,14 +134,13 @@ canvas {
     .ui-panel { min-width: 200px; padding: 12px 14px; font-size: 15px; }
     .ui-btn, .connect-btn { padding: 12px 16px; font-size: 16px; min-height: 44px; }
     .connect-box input { padding: 12px; font-size: 16px; min-height: 44px; }
-    #info, #debug { font-size: 13px; }
+    #info { font-size: 13px; }
 }
 
 /* Respect iOS/Android safe areas (notches, rounded corners, home indicator).
    The input mod's overlay should anchor its controls off these insets too. */
 @supports (padding: env(safe-area-inset-top)) {
     #info { top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); }
-    #debug { top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); }
     #errorlog {
         bottom: calc(10px + env(safe-area-inset-bottom));
         left: calc(10px + env(safe-area-inset-left));
