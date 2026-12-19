@@ -71,29 +71,9 @@ function initialize_player_position(gameState, wsRegistry) {
 }
 
 // -- Speed readout ------------------------------------------------------------------
-// Owns the on-screen speed readout that used to be hardcoded in the engine.
-//
-// BEFORE: engine/client/frontend.html shipped a literal
-//     <div id="debug">Speed: 8</div>
-// styled by a #debug rule in engine/client/styles.css, and THREE separate places
-// hand-wrote into it: main.js's fallback scroll handler and inputLib's
-// changeSpeed() and stepSpeedAction(). That was wrong in three ways — the
-// default "8" was a magic number duplicating player_position's own default, the
-// speed feature's UI lived in the engine rather than in the mod that owns speed,
-// and every mod that changed speed had to know an engine DOM id to keep the
-// readout right (inputLib even guards getElementById because #debug may not
-// exist off the engine page).
-//
-// NOW: this view is the single owner. The engine has no speed markup, no #debug
-// style, and no DOM writes; anything that calls gameState.set(["core:playerData",
-// "speed"], ...) is reflected automatically on the next tick, because this
-// readout POLLS the state instead of depending on writers to notify it.
-//
-// What it shows is the player's speed SETTING (["core:playerData", "speed"]),
-// which is the same number the wheel and the +/- buttons manipulate. Note this
-// is deliberately NOT the server's speed_readout shown earlier: that is measured
-// travel (and would read 0 while standing still). If you want both, the server
-// payload is still there and can be added as a second row.
+// Owns the on-screen speed readout. It POLLS ["core:playerData", "speed"] every
+// tick, so any writer (wheel, +/- buttons, another mod) is picked up without
+// knowing this view exists. Shows the speed SETTING, not measured travel.
 
 const speedStyleId = uiRegistry.register_style(`
     .pp-speed {
@@ -124,7 +104,11 @@ const speedStyleId = uiRegistry.register_style(`
  * @returns {string}
  */
 function build_speed_readout(ui, args, container) {
-    return `<div class="pp-speed" data-pp-speed-readout>Speed: 0</div>`;
+    // The data-pp-speed-readout hook MUST be on a CHILD of the view root:
+    // handle.set() resolves it with handle.el.querySelector(), which only
+    // matches descendants — an attribute on the root itself would never be
+    // found, and the readout would stay frozen at this literal "0".
+    return `<div class="pp-speed"><span data-pp-speed-readout>Speed: 0</span></div>`;
 }
 
 const speedReadout = uiRegistry.createView("speed_readout", build_speed_readout);
@@ -151,7 +135,14 @@ let paintedSpeed = null;
  * @param {Registry} wsRegistry
  */
 function update_speed_readout(gameState, wsRegistry) {
-    if (!speedReadout.el) return;
+    // Anything that calls uiRegistry.unmountAll() (e.g. the pause menu's
+    // "return to menu") also removes this view while the handle still lives, so
+    // re-mount rather than staying invisible for the rest of the session.
+    if (!speedReadout.el || !speedReadout.el.isConnected) {
+        speedReadout.mount();
+        if (!speedReadout.el) return;
+        paintedSpeed = null;
+    }
     const speed = gameState.get(["core:playerData", "speed"], 0);
     if (speed === paintedSpeed) return;
     paintedSpeed = speed;
