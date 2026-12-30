@@ -113,7 +113,7 @@
                 <h1 class="connect-title">Connect</h1>
 
                 <label for="server-url-input">Server link</label>
-                <input type="text" id="server-url-input" placeholder="https://xxxx.trycloudflare.com or http://localhost:5000">
+                <input type="text" id="server-url-input" placeholder="ws://192.168.0.122:8001/lane/xxxx/server">
 
                 <label for="player-name-input">Player name</label>
                 <input type="text" id="player-name-input" placeholder="Enter a name">
@@ -135,6 +135,18 @@
     // -- URL normalization (moved from pre_initialization.js) --------------------
     /**
      * Normalize a user-entered server link into a game WebSocket URL.
+     *
+     * The link a launcher hands out ALREADY ends in /server
+     * ("ws://192.168.0.122:8001/lane/<token>/server"), so appending another one
+     * -- as this used to do unconditionally -- asked the server for a route
+     * that does not exist. The lobby had to special-case that URL
+     * ("/lane/<tok>/server/server") to keep the join alive at all, and a
+     * dedicated server, which has no such case, just refused it.
+     *
+     * A link that already names the game socket is therefore used as it is;
+     * anything else gets the "/server" it is missing. Trailing slashes are
+     * stripped either way.
+     *
      * @param {string} input - Raw link as typed by the player
      * @returns {string} ws(s):// URL ending in /server
      */
@@ -143,6 +155,9 @@
         let url = input.trim().replace(/\/+$/, "");      // strip trailing slash(es)
         if (!url) throw new Error("URL cannot be empty");
         url = url.replace(/^https/, "wss").replace(/^http/, "ws");
+        // Case-insensitive: a link copied out of a chat client can be
+        // capitalised, and "/Server" names the same route.
+        if (/\/server$/i.test(url)) return url;
         return url + "/server";
     }
 

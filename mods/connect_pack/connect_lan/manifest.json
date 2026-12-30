@@ -1,0 +1,14 @@
+{
+    "modID": "connect_lan",
+    "namespace": "connect_lan",
+    "name": "LAN Screen",
+    "version": "0.1.0",
+    "description": "Owns the LAN join screen: the share link others can use to join this game, plus a player-name and password prompt for the host. There is deliberately no server-link field: the page is served by the very game it is joining, so the socket address is derived from its own origin. Installed via 'client_preload_js' so it runs before the bootstrap and claims window.connectLanProvider.",
+    "author": "A_Game",
+    "backend_py": "",
+    "client_js": "",
+    "client_preload_js": "client_preload.js",
+    "dependencies": [],
+    "optional_dependencies": ["connect_menu", "connect_screen"],
+    "incompatibilities": []
+}

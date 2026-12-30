@@ -7,7 +7,8 @@
  * Singleplayer, LAN and Multiplayer is made.
  *
  *   Singleplayer  -> play here: connect to the socket on this same origin.
- *   LAN           -> the same game, plus a share link others can join with.
+ *   LAN           -> hand off to the LAN screen (connect_lan mod), which shows
+ *                    the share link and asks for a name and password first.
  *   Multiplayer   -> resolves with nothing, which tells the engine bootstrap to
  *                    fall through to the connect screen (connect_screen mod).
  *
@@ -21,7 +22,8 @@
  * The contract with the bootstrap (pre_initialization.js):
  *   - window.connectMenuProvider() is awaited when present.
  *   - Resolve with { url, playerName, password } to connect immediately.
- *   - Resolve with null/undefined to continue to window.connectScreenProvider.
+ *   - Resolve with null to continue to the next screen provider. A plain null
+ *     means Multiplayer (connect_screen); { lan: true } means LAN (connect_lan).
  *
  * Singleplayer and multiplayer use the same port because the servers are
  * merged: the game socket lives at /server on the origin that served this page.
@@ -88,32 +90,6 @@
             .menu-btn.is-unavailable:focus-visible { border-color: #4a5263; }
             .menu-status { color: #9fb4d4; min-height: 16px; font-size: 12px; text-align: center; }
             .menu-error { color: #ff5555; min-height: 16px; font-size: 12px; text-align: center; }
-            /* LAN share panel: shown after choosing LAN, before entering. */
-            .menu-links {
-                display: none; flex-direction: column; gap: 8px;
-                border: 1px solid #2f6ea8; background: #111a26;
-                border-radius: 7px; padding: 12px;
-            }
-            .menu-links.visible { display: flex; }
-            .menu-links .label { color: #9fb4d4; font-size: 11px; line-height: 1.5; }
-            .menu-links .link-row { display: flex; align-items: center; gap: 8px; }
-            .menu-links input {
-                flex: 1; min-width: 0; padding: 9px; font: 12px monospace;
-                background: #000; color: #7fd6a0; border: 1px solid #39404f; border-radius: 5px;
-            }
-            .menu-links .copy {
-                padding: 9px 12px; font: 12px monospace; cursor: pointer;
-                background: #23303f; color: #e8ecf4; border: 1px solid #39404f;
-                border-radius: 5px; white-space: nowrap;
-            }
-            .menu-links .copy:hover { background: #2d3d50; }
-            .menu-links .copy.done { background: #1f5136; border-color: #2f7a52; }
-            .menu-links .alts { display: flex; flex-wrap: wrap; gap: 6px; }
-            .menu-links .alts button {
-                font: 11px monospace; padding: 5px 9px; cursor: pointer;
-                background: #1a222d; color: #9fb4d4; border: 1px solid #2b3341; border-radius: 4px;
-            }
-            .menu-links .alts button:hover { background: #23303f; color: #e8ecf4; }
             /* Mobile: bigger tap targets, respect the safe area. */
             @media (pointer: coarse) {
                 .menu-box { padding: 20px 18px; gap: 14px; }
@@ -136,6 +112,7 @@
     let errorEl = null;
     let singleBtn = null;
     let lanBtn = null;
+    let multiplayerBtn = null;
     // -- Build the overlay ------------------------------------------------------
     /**
      * Build the main-menu overlay and append it to <body>.
@@ -163,20 +140,6 @@
                     Multiplayer
                     <span class="hint">Connect to a server</span>
                 </button>
-
-                <div class="menu-links" id="menu-lan-links">
-                    <div class="label" id="menu-lan-label"></div>
-                    <div class="link-row">
-                        <input type="text" id="menu-lan-url" readonly spellcheck="false">
-                        <button class="copy" id="menu-lan-copy">Copy</button>
-                    </div>
-                    <div class="alts" id="menu-lan-alts"></div>
-                    <div class="label">
-                        The other player opens their own launcher, chooses Multiplayer,
-                        and pastes this as the server link.
-                    </div>
-                    <button class="copy" id="menu-lan-go">Start playing</button>
-                </div>
 
                 <div class="menu-status" id="menu-status"></div>
                 <div class="menu-error" id="menu-error"></div>
@@ -212,10 +175,21 @@
     // -- Local player name ------------------------------------------------------
     /**
      * Read the remembered player name, defaulting to "Player".
+     *
+     * Only Singleplayer uses this now. LAN asks (connect_lan), because a name
+     * inherited silently is how a host and a guest end up sharing one -- see
+     * the note on the LAN branch below.
+     *
      * @returns {string}
      */
     function localPlayerName() {
-        return localStorage.getItem("playerName") || "Player";
+        try {
+            return localStorage.getItem("playerName") || "Player";
+        } catch (e) {
+            // Storage can be unavailable (private mode, blocked cookies): the
+            // singleplayer session must still start.
+            return "Player";
+        }
     }
 
     // -- Singleplayer: join the game this page was served from ----------------
@@ -325,140 +299,6 @@
         lanBtn.tabIndex = 0;
     }
 
-    /**
-     * Fetch the addresses another player can use to join this game.
-     *
-     * The lobby owns this answer: the game instance listens on loopback, so the
-     * only usable address is the lobby's lane route, and only the lobby knows
-     * its own public port and which interfaces this machine has.
-     *
-     * @returns {Promise<{links: {label: string, url: string}[], hint: string}>}
-     */
-    async function fetchShareLinks() {
-        const token = laneToken();
-        if (!token) {
-            // No /lane/<token> prefix: this page is served by something that is
-            // not the multi-player lobby (e.g. `--mode host`), so there is no
-            // lobby route to hand out.
-            throw new Error("This launcher cannot produce a join link. Run launch_client.py without --mode host.");
-        }
-        // The links endpoint lives on the lobby, which is the origin root.
-        const res = await fetch(`/api/lane/${encodeURIComponent(token)}/links`, { cache: "no-store" });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) {
-            throw new Error(data.message || `Could not get a join link (HTTP ${res.status}).`);
-        }
-        // A local-only launcher answers with no links on purpose: it listens on
-        // loopback, so there is nothing it could honestly hand out. That is a
-        // state to explain, not a failure -- the panel still opens, without a
-        // link, so choosing LAN falls back to playing locally.
-        if (data.local_only) {
-            return data;
-        }
-        if (!data.links || !data.links.length) {
-            throw new Error("No network address found. Is this machine on a network?");
-        }
-        return data;
-    }
-
-    /**
-     * Show the share panel and resolve once the player is ready to play.
-     *
-     * Resolves immediately if the player would rather just play locally, so LAN
-     * is never a dead end: it is Singleplayer with a courtesy step. A
-     * local-only launcher gets the same treatment, with the panel explaining
-     * why there is no link instead of showing an empty field.
-     *
-     * @param {{links: {label: string, url: string}[], local_only?: boolean, hint?: string}} data
-     * @returns {Promise<void>}
-     */
-    function showLinkPanel(data) {
-        return new Promise((resolve) => {
-            const panel = overlay.querySelector("#menu-lan-links");
-            const labelEl = overlay.querySelector("#menu-lan-label");
-            const urlEl = overlay.querySelector("#menu-lan-url");
-            const copyBtn = overlay.querySelector("#menu-lan-copy");
-            const altsEl = overlay.querySelector("#menu-lan-alts");
-            const goBtn = overlay.querySelector("#menu-lan-go");
-
-            altsEl.innerHTML = "";
-            if (data.local_only) {
-                // Nothing to share: hide the link row rather than offer a read-only
-                // field holding a URL that cannot connect. "Start playing" stays,
-                // so LAN is still Singleplayer.
-                labelEl.textContent =
-                    data.hint || LOCAL_ONLY_HINT;
-                urlEl.value = "";
-                urlEl.hidden = true;
-                copyBtn.hidden = true;
-                goBtn.textContent = "Play";
-            } else {
-                urlEl.hidden = false;
-                copyBtn.hidden = false;
-                goBtn.textContent = "Start playing";
-                const [best, ...rest] = data.links;
-                urlEl.value = best.url;
-                labelEl.textContent =
-                    data.links.length > 1
-                        ? "Share this link (pick the address your friend can reach):"
-                        : "Share this link:";
-
-                // Alternative addresses, for multi-homed machines where the guessed
-                // interface is not the one the guest can reach.
-                for (const link of rest) {
-                    const b = document.createElement("button");
-                    b.type = "button";
-                    b.textContent = link.label;
-                    b.title = link.url;
-                    b.addEventListener("click", () => {
-                        urlEl.value = link.url;
-                        copyBtn.classList.remove("done");
-                        copyBtn.textContent = "Copy";
-                    });
-                    altsEl.appendChild(b);
-                }
-            }
-
-            /**
-             * Copy the join link to the clipboard (with a select+execCommand
-             * fallback for non-secure contexts).
-             */
-            async function copy() {
-                try {
-                    // Clipboard API needs a secure context; fall back to select.
-                    if (navigator.clipboard && window.isSecureContext) {
-                        await navigator.clipboard.writeText(urlEl.value);
-                    } else {
-                        urlEl.select();
-                        document.execCommand("copy");
-                    }
-                    copyBtn.classList.add("done");
-                    copyBtn.textContent = "Copied";
-                } catch (e) {
-                    urlEl.select();
-                    copyBtn.textContent = "Press Ctrl+C";
-                }
-            }
-
-            /**
-             * Detach the panel's listeners, hide it, and resolve.
-             */
-            function go() {
-                copyBtn.removeEventListener("click", copy);
-                goBtn.removeEventListener("click", go);
-                panel.classList.remove("visible");
-                resolve();
-            }
-
-            copyBtn.addEventListener("click", copy);
-            goBtn.addEventListener("click", go);
-
-            setStatus("");
-            panel.classList.add("visible");
-            setStatus(data.local_only ? "Playing alone on this machine." : "Others can join with that link.");
-        });
-    }
-
     // -- Provider ---------------------------------------------------------------
     /**
      * Show the menu and resolve the player's choice.
@@ -519,37 +359,29 @@
             }
 
             /**
-             * LAN is Singleplayer plus a link: fetch the shareable addresses,
-             * show them, and once the host is ready, enter the SAME game
-             * Singleplayer would have entered.
+             * LAN hands off to the LAN screen (connect_lan mod), which shows the
+             * share link AND asks for a name and a password before connecting.
              *
-             * It deliberately builds its connection with startSingleplayer() so
-             * the two cannot drift.
+             * It used to connect straight away via startSingleplayer(), with the
+             * name inherited silently from localStorage and the password
+             * hardcoded to "". That is what let a host and a guest end up with
+             * the same name, which the server refuses as "Player already
+             * online" -- indistinguishable from being kicked. The screen asks
+             * instead of inheriting, so the name is always a choice the player
+             * can see and correct.
+             *
+             * Resolving { lan: true } tells the bootstrap to route this to the
+             * LAN screen rather than the Multiplayer connect screen.
              */
-            async function onLan() {
+            function onLan() {
                 // Greyed out means it was launched without --lan: the port is
                 // closed to other machines, so there is no link to find. The
                 // button already shows why on hover; the keyboard shortcut must
                 // not sneak past it.
                 if (lanAvailable === false) return;
-                lanBtn.disabled = true;
-                singleBtn.disabled = true;
-                setError("");
-                setStatus("Finding your join link…");
-                let data;
-                try {
-                    data = await fetchShareLinks();
-                } catch (err) {
-                    if (lanAvailable !== false) lanBtn.disabled = false;
-                    singleBtn.disabled = false;
-                    setStatus("");
-                    setError(err && err.message ? err.message : String(err));
-                    return;
-                }
-                await showLinkPanel(data);
                 cleanup();
                 hideMenu();
-                resolve(startSingleplayer());
+                resolve({ lan: true });
             }
 
             /**
@@ -572,10 +404,7 @@
              */
             function onKeydown(e) {
                 swallowKeys(e);
-                // Keys 1-3. Ignored while the share panel has focus so typing a
-                // number into the link field is not read as a menu choice.
-                const panelOpen = overlay.querySelector("#menu-lan-links").classList.contains("visible");
-                if (panelOpen) return;
+                // Keys 1-3, one per menu entry.
                 if (e.key === "1") onSingleplayer();
                 if (e.key === "2") onLan(); // no-op while LAN is greyed out
                 if (e.key === "3") onMultiplayer();
@@ -591,7 +420,7 @@
                 document.removeEventListener("keydown", onKeydown, true);
             }
 
-            const multiplayerBtn = overlay.querySelector("#menu-multiplayer");
+            multiplayerBtn = overlay.querySelector("#menu-multiplayer");
             singleBtn.addEventListener("click", onSingleplayer);
             lanBtn.addEventListener("click", onLan);
             multiplayerBtn.addEventListener("click", onMultiplayer);

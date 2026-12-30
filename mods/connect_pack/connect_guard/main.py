@@ -27,12 +27,30 @@ def handle_connect_request(gamestate, registry):
     Reads the request context core set up under ["core:connect_request"] and
     writes back its outcome:
       approved: True to accept the connection, False to reject it
-      reason:   Human-readable rejection reason (used by core for logging)
+      reason:   Human-readable rejection reason. Core logs it AND the client
+                shows it to the player, so it must be a sentence they can act
+                on, never a bare code.
       code:     WebSocket close code to use on rejection
 
     Accepting creates the player's state entry on first login. It does NOT flip
     the online flag — core owns that (see the note at the bottom of the branch
     chain). Rejecting leaves the stored online flag alone.
+
+    Order of checks
+    ---------------
+    Password first, THEN the online flag. A player who mistyped the password for
+    a name that happens to be in play used to be told the session was "already
+    online" — true, but useless, and indistinguishable from having been kicked
+    out of a game they never entered. "Incorrect Password" is the answer they
+    can act on, so it wins.
+
+    Same-name collisions
+    --------------------
+    Two players picking one name is not an edge case: a LAN host and a guest
+    both inheriting the same remembered name is exactly how the first bug
+    report arrived ("player already online" that looked like both sides being
+    kicked). The reason therefore names the real cause and the way out, because
+    that is the only thing the player can do about it.
 
     Stale sessions
     --------------
@@ -58,16 +76,21 @@ def handle_connect_request(gamestate, registry):
         request["approved"] = True
         request["reason"] = None
         request["code"] = None
-    # Already online: reject.
-    elif gamestate.get(["core:players", playerName, "online"]):
-        request["approved"] = False
-        request["reason"] = "Player already online"
-        request["code"] = 1002
-    # Existing player: require the correct password.
+    # Existing player: require the correct password (before the online check).
     elif gamestate.get(["core:players", playerName, "password"]) != psw:
         request["approved"] = False
-        request["reason"] = "Incorrect Password"
+        request["reason"] = (
+            f"Incorrect password for '{playerName}'."
+        )
         request["code"] = 1000
+    # Correct password, but somebody is already playing under this name.
+    elif gamestate.get(["core:players", playerName, "online"]):
+        request["approved"] = False
+        request["reason"] = (
+            f"That name is already in play ('{playerName}'). "
+            "Someone else is using it right now - choose a different name."
+        )
+        request["code"] = 1002
     # Correct password: accept.
     #
     # NOTE: the online flag is NOT set here any more. Core marks the player
