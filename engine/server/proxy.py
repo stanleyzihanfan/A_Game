@@ -50,7 +50,7 @@ CHUNK = 65536
 # then answers 404 and the game never connects.
 HOP_BY_HOP = {
     "keep-alive", "proxy-authenticate", "proxy-authorization",
-    "te", "trailers", "transfer-encoding", "accept-encoding",
+    "te", "trailers", "transfer-encoding",
 }
 
 
@@ -109,6 +109,25 @@ def is_websocket_upgrade(headers):
     """Return True if these headers request a WebSocket upgrade."""
     h = dict(headers)
     return h.get("upgrade", "").lower() == "websocket"
+
+
+def is_base_pathless(environ):
+    """Return True if a request has no URL base in front of its path.
+
+    A page's own requests carry the base the page was served under:
+    ``ws://host/lane/<token>/server`` and ``/lane/<token>/client/x.js``. A
+    request for ``/server`` or ``/client/x.js`` instead came from something
+    that dropped that base -- most commonly the client's own root-absolute URLs,
+    which are right for the merged single-game server and wrong for a guest
+    behind the lobby.
+
+    :param environ: WSGI environment
+    :return: True when neither SCRIPT_NAME nor PATH_INFO names a base
+    """
+    if (environ.get("SCRIPT_NAME") or "").strip("/"):
+        return False
+    path = environ.get("PATH_INFO") or ""
+    return not path.startswith("/lane/")
 
 
 def rewrite_head(head, new_path, host_port):

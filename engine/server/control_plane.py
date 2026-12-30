@@ -38,9 +38,14 @@ owner cookies and no list of "your sessions": a session exists exactly as long
 as its instance is live, and the instance manager logs every start and death to
 the console.
 """
-import html, json, socket, sys, threading
+import html, json, re, socket, sys, threading
 
 from flask import Flask, Response, request
+
+# The engine's own assets are shared by every page, so this check lives with
+# them. `client` is a sibling top-level package (the engine root is on sys.path),
+# the same way server/core.py reaches it.
+from client.launcher import serves_engine_asset
 
 from . import proxy
 from .instances import CapacityError
@@ -116,6 +121,16 @@ class ControlPlane:
         already serialised. There Flask is asked first, purely to validate the
         route, and the forwarding happens without going through it.
 
+        Three kinds of request reach this wrapper:
+
+        - the lobby's own routes (``/``, ``/api/...``), answered by Flask;
+        - the engine's scripts and styles (``/client/...``), which are the same
+          files for every page and are served here directly;
+        - everything else a lane's page asks for at the origin root
+          (``/mod_status``, a mod's own files), which belongs to the lane that
+          created it and is routed to that lane's game, recognised by the
+          ``Referer`` the browser sends with it.
+
         :param flask_app: The control plane's Flask app
         :return: A WSGI callable
         """
@@ -124,17 +139,114 @@ class ControlPlane:
 
         def app(environ, start_response):
             path = environ.get("PATH_INFO", "")
-            if path.startswith("/lane/"):
+            if path.startswith(_LANE_PREFIX):
                 return self._handle_lane(environ, start_response, is_werkzeug_runner)
-            return flask_app(environ, start_response)
+            if path_names_lane(path):
+                return flask_app(environ, start_response)
+            if serves_engine_asset(path.lstrip("/")):
+                # One copy of every engine script is enough for every page, so
+                # this is a plain lobby request however it arrived. A request
+                # the lobby's app cannot serve (that build may mount no static
+                # files) is asked of the page's own game instead.
+                return self._answer_locally(environ, start_response, flask_app)
+            if self._LOBBY_PATHS.match(path):
+                # The lobby's own API and the lane pages themselves. A laned
+                # request would only ever be "no such lane" here: neither is
+                # served by a game.
+                return self._answer_locally(environ, start_response, flask_app)
+            lane = self._lane_from_referer(environ)
+            if lane is None:
+                return flask_app(environ, start_response)
+            return self._send_to_lane(environ, start_response, lane,
+                                      is_werkzeug_runner, flask_app)
         return app
 
-    def _handle_lane(self, environ, start_response, is_werkzeug_runner=False):
-        """Route one ``/lane/<token>/...`` request to its instance.
+    _REFERER_LANE = re.compile(r"/lane/([A-Za-z0-9_.-]+)(?:/|$|[?#])")
+    # Paths the lobby answers itself, from its own instance table: its API and
+    # every lane's page. They are never forwarded to a game (see wsgi_app).
+    _LOBBY_PATHS = re.compile(r"^/(?:api/|lane/)")
+
+    def _lane_from_referer(self, environ):
+        """Work out which lane a root-absolute request came from.
+
+        A root-absolute URL (``/mod_status``, ``/<modpack>/<mod>/x.js``) names
+        no page at all, so the only thing that says whose file it is, is the
+        page that asked. That is the ``Referer``, and the browser sends it for
+        every subresource of a document, including the fetch() calls a page
+        makes.
+
+        A request without one -- curl, a probe, a link followed from elsewhere --
+        came from no page on this launcher, and is answered by the lobby itself.
+
+        :param environ: WSGI environment
+        :return: A live lane token, or None
+        """
+        match = self._REFERER_LANE.search(environ.get("HTTP_REFERER", ""))
+        if match is None:
+            return None
+        token = match.group(1)
+        return token if self.manager.peek(token) is not None else None
+
+    def _answer_locally(self, environ, start_response, flask_app):
+        """Answer a request from the lobby, falling back to the page's game.
+
+        An engine script the lobby's app does not serve (a build that mounts no
+        static files) is still a file the page needs, and the page's own game
+        has it. So a 404 -- and only a 404, decided by the lobby itself -- is
+        retried in the page's lane; everything else is the lobby's answer.
+        Under ``werkzeug.serving`` this runs read-only and leaves the request
+        alone, because the lane route cannot be entered from inside a request
+        that Werkzeug is already serving (see wsgi_app).
+
+        :param environ: WSGI environment
+        :param start_response: WSGI start_response callable
+        :param flask_app: The lobby's Flask app
+        :return: WSGI response iterable
+        """
+        status_box = {}
+        chunks = []
+
+        def capture(status, headers, exc_info=None):
+            status_box["status"], status_box["headers"] = status, headers
+            return chunks.append
+
+        body = b"".join(flask_app(environ, capture))
+        status = status_box.get("status", "")
+        if status.startswith("404") and not _running_under_werkzeug():
+            lane = self._lane_from_referer(environ)
+            if lane is not None:
+                return self._send_to_lane(environ, start_response, lane, False, flask_app)
+        start_response(status, status_box.get("headers", []))
+        return [body]
+
+    def _send_to_lane(self, environ, start_response, token, is_werkzeug_runner=False,
+                      flask_app=None):
+        """Run a root-absolute request through its lane, as if it had named one.
+
+        :param environ: WSGI environment, modified in place
+        :param start_response: WSGI start_response callable
+        :param token: Lane the request came from
+        :param is_werkzeug_runner: True when this is a werkzeug sub-application
+        :param flask_app: The lobby's app, for a lane-less page on this origin
+        :return: WSGI response iterable
+        """
+        _prefix_with_lane(environ, token)
+        return self._handle_lane(environ, start_response, is_werkzeug_runner,
+                                 flask_app)
+
+    def _handle_lane(self, environ, start_response, is_werkzeug_runner=False,
+                     flask_app=None):
+        """Route one ``/lane/<token>/...`` request to its instance, or 404.
 
         A WebSocket upgrade takes the raw socket over and is tunnelled. Every
         other request goes through Flask so lane routing is validated in one
         place; how that reaches Flask depends on the server (see wsgi_app).
+
+        Whether a lane exists is decided BEFORE routing, because the answer
+        changes the path: a dead lane is a plain 404 wherever it was asked for,
+        while a live one adopts the root-absolute URLs that belong to it (see
+        below). An upgrade is never routed either way -- it is not a page, and
+        it must not be rewritten just to find out what it is.
 
         :param environ: WSGI environment
         :param start_response: WSGI start_response callable
@@ -145,10 +257,22 @@ class ControlPlane:
         token, _, subpath = rest.partition("/")
         subpath = "/" + subpath if subpath else "/"
 
+        query = environ.get("QUERY_STRING", "")
+        target = subpath + (("?" + query) if query else "")
+        head = _rebuild_head(environ, target)
+        _, headers = proxy.parse_head(head)
+        upgrading = proxy.is_websocket_upgrade(headers)
+
         inst = self.manager.get(token)
         if inst is None:
+            if upgrading:
+                return self._tunnel_websocket(environ, start_response, inst, head, target)
             # The common path now: a player bookmarked or reloaded a game that
             # has since been reaped or finished. Say where a new one comes from.
+            # A root-absolute URL is not navigated to, though: its fetch() just
+            # gets an answer, and an HTML page would only be parsed as JSON.
+            if not path_names_lane(environ.get("PATH_INFO", "")):
+                return _not_found(start_response, "no such lane")
             return _plain_error(
                 start_response, 404,
                 "That game has ended",
@@ -157,12 +281,7 @@ class ControlPlane:
             )
         inst.touch()
 
-        query = environ.get("QUERY_STRING", "")
-        target = subpath + (("?" + query) if query else "")
-        head = _rebuild_head(environ, target)
-        _, headers = proxy.parse_head(head)
-
-        if proxy.is_websocket_upgrade(headers):
+        if upgrading:
             # An upgrade request's *request line* must be sent fresh to the
             # instance: it is what the game server routes on. Werkzeug has
             # already digested this one (feeding the route matchers, and the
@@ -177,15 +296,40 @@ class ControlPlane:
             # on the same URL is unaffected, so this only ever broke the join.
             return self._tunnel_websocket(environ, start_response, inst, head, target)
 
+        # The engine's own scripts and styles are shared by every page, so the
+        # lobby answers them however the request arrived (see
+        # control_plane.wsgi_app). Mod files are not shared and are not listed,
+        # so they always travel to the game that owns them.
+        if proxy.is_base_pathless(environ) and serves_engine_asset(
+                environ.get("PATH_INFO", "").lstrip("/")):
+            return self.flask_app(environ, start_response)
+
+        # -- Root-absolute paths that belong to a lane --------------------------
+        # The page is served under /lane/<token>/, but its own scripts ask for
+        # URLs starting at the origin root: "/mod_status", and every mod file
+        # pAssetURL() names ("/<modpack>/<mod>/x.js"). At the root those are the
+        # LOBBY's URLs -- the lobby is what answers, and a lane page that reads
+        # the lobby's mod report, or a client that loads the lobby's copy of a
+        # script, is talking to the wrong process.
+        #
+        # A guest's page has a lane of its own, so those requests are answered
+        # from it: install the prefix Werkzeug itself would have installed, and
+        # let the existing lane routing run. Re-prefixing is idempotent, so a URL
+        # that already names a lane is untouched -- that is how the client's few
+        # correct root-absolute URLs keep working.
+        if proxy.is_base_pathless(environ):
+            _prefix_with_lane(environ, token)
+
         # Anything else is an ordinary request: let Flask route it, and only
         # forward it to this game if it really is a lane route. That is what
         # turns a mistyped URL into a 404 here instead of a 400 from the game.
         #
         # The token and subpath travel with the environ: Flask's catch-all route
         # sees the same URL under whichever server is running this app.
+        app = flask_app or self.flask_app
         if is_werkzeug_runner:
-            return _shuttle(self.flask_app, environ, start_response, inst)
-        return self.flask_app(environ, start_response)
+            return _shuttle(app, environ, start_response, inst)
+        return app(environ, start_response)
 
     def _connect_upstream(self, inst):
         """Open a connection to an instance, or None if it refuses.
@@ -393,6 +537,69 @@ def _status_reason(status):
     }.get(status, "Error")
 
 
+def _not_found(start_response, detail):
+    """Answer a root-absolute request that belongs to no lane.
+
+    These are ``fetch()``/``<script src>``/``<link href>`` requests, not
+    navigations: the client reads the status and gives up. A short plain-text
+    body keeps the failure from also reading as an HTML parse error in the
+    browser console.
+
+    :param start_response: WSGI start_response callable
+    :param detail: One line explaining what was not found
+    :return: WSGI response iterable
+    """
+    body = f"Not found: {detail}".encode("utf-8")
+    start_response("404 Not Found", [
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("Content-Length", str(len(body))),
+        ("Cache-Control", "no-store"),
+    ])
+    return [body]
+
+
+# -- Lane paths ----------------------------------------------------------------
+# Every lane URL starts with this. It is checked whole against the request path,
+# so an engine asset (/client/...) is never mistaken for a lane named "client".
+_LANE_PREFIX = "/lane/"
+
+
+def path_names_lane(path):
+    """Return True when `path` already names a lane (``/lane/<token>/...``).
+
+    A URL that names a lane is left exactly as it is; anything else is a
+    root-absolute request that the lane being served has adopted.
+
+    :param path: PATH_INFO (percent-decoded)
+    :return: bool
+    """
+    rest = path[len(_LANE_PREFIX):]
+    return path.startswith(_LANE_PREFIX) and bool(rest.partition("/")[0])
+
+
+def _prefix_with_lane(environ, token):
+    """Move a request under ``/lane/<token>`` exactly as Werkzeug would.
+
+    Werkzeug does this itself for the URLs it routes through an app wrapped in
+    ``DispatcherMiddleware``: PATH_INFO becomes the lane-relative path and
+    SCRIPT_NAME the prefix. Doing the same here means a root-absolute request
+    runs through the identical lane path as a real one -- the same routing, the
+    same instance rewriting, the same WebSocket handling -- instead of growing
+    a second, parallel implementation.
+
+    Only PATH_INFO and SCRIPT_NAME move. In particular the browser's ``Origin``
+    and ``Host`` headers are deliberately untouched: the game instance
+    validates the first, and rewriting either would be a lie the page's own
+    scripts could not compensate for.
+
+    :param environ: WSGI environment, modified in place
+    :param token: Lane token to prefix with
+    """
+    prefix = f"{_LANE_PREFIX}{token}"
+    environ["SCRIPT_NAME"] = prefix
+    environ["PATH_INFO"] = prefix + environ.get("PATH_INFO", "")
+
+
 def _plain_error(start_response, status, title, detail):
     """Return a minimal HTML error page through WSGI.
 
@@ -540,6 +747,19 @@ def build_app(plane):
         # resolve against the instance, and a reload does not fork again.
         return _redirect(f"/lane/{inst.token}/")
 
+    @app.route("/lane/<token>", methods=_LANE_METHODS)
+    def lane_bare(token):
+        """Send ``/lane/<token>`` to the lane's page, where the prefix is real.
+
+        Every relative URL in the lane's own page resolves against a path with
+        a trailing slash. Served without one, ``client/styles.css`` would be
+        asked for as ``/lane/client/styles.css`` and sent back to a different
+        lane -- or to none.
+        """
+        query = request.environ.get("QUERY_STRING", "")
+        location = f"/lane/{token}/" + (f"?{query}" if query else "")
+        return _redirect(location)
+
     @app.route("/lane/<token>/", defaults={"subpath": ""}, methods=_LANE_METHODS)
     @app.route("/lane/<token>/<path:subpath>", methods=_LANE_METHODS)
     def lane(token, subpath=""):
@@ -556,7 +776,9 @@ def build_app(plane):
         says which instance the request in progress belongs to, because Flask
         only sees a copy of it.
         """
-        inst = _current_lane() or plane.manager.peek(token)
+        inst = _current_lane()
+        if inst is None or inst.token != token:
+            inst = plane.manager.peek(token)
         if inst is None:
             return plane.status_page(
                 "No such page",
@@ -591,6 +813,12 @@ def build_app(plane):
         listens on loopback, so every address it could name is unreachable from
         another machine. Naming one anyway is what made a default launch hand
         out links that silently failed to connect.
+
+        The menu asks this from the lane's own page, whose root-absolute fetch
+        the lobby adopts for it and runs in this process (see _handle_lane):
+        the endpoint reads the lobby's own instance table directly, so a link
+        request does not have to be forwarded to a game -- which, under
+        ``werkzeug.serving``, could not be done from inside a request anyway.
 
         :return: JSON {"ok", "token", "links": [{"label", "url"}], "hint"}
         """

@@ -114,6 +114,66 @@ let tickDelta = 0; // accumulator for fixed game ticks
 let tickrate = 1 / 20; // 20 ticks per second
 gameState.set(["core:client_send_buffer"], {}, true);
 
+// -- Idle keepalive ------------------------------------------------------------
+// Everything this client sends normally is produced by the frame loop, and a
+// HIDDEN TAB RUNS NO FRAMES: requestAnimationFrame is paused while the tab is
+// not visible, so a player who alt-tabs sends nothing at all. The server reads
+// that silence as a dead peer and drops the session — the players stay logged
+// out, the other player sees them freeze, and neither window says why.
+//
+// The browser answering ping/pong is not enough on its own: those replies come
+// from the network stack and are not evidence a page is still there, and a
+// background tab's timers are throttled (~1 wake-up/second, and once a minute
+// after five minutes hidden), so nothing can be guaranteed at a steady rate.
+//
+// So: whenever this client notices it has not sent anything for a while, it
+// sends one empty input message. An empty params object changes no state; all
+// the server does with it is note that the connection is alive. It is the
+// client-side half of the server's liveness rule (SOCKET_LIVENESS_TIMEOUT in
+// server/core.py), which the two must stay well inside.
+const IDLE_KEEPALIVE_MS = 4000;
+const IDLE_KEEPALIVE_CHECK_MS = 1000;
+// Module scope, not `performance.now()`: this file is evaluated while the page
+// is still coming up, and no-send-yet must mean "idle now", not "idle since
+// before the page existed" (which would send a keepalive the moment the socket
+// opened, ahead of the handshake).
+let lastSendAt = 0;
+
+/**
+ * True when the game socket is connected and writable.
+ * @returns {boolean}
+ */
+function isSocketOpen() {
+    return !!socket && socket.readyState === WebSocket.OPEN;
+}
+
+setInterval(() => {
+    if (!isSocketOpen()) return;
+    if (lastSendAt === 0) { lastSendAt = performance.now(); return; }
+    const idle = performance.now() - lastSendAt;
+    if (idle < IDLE_KEEPALIVE_MS) return;
+    try {
+        socket.send(encode({ op: "sync_with_server", params: {} }));
+        lastSendAt = performance.now();
+    } catch (e) {
+        // A closing socket: the close handler owns what happens next.
+    }
+}, IDLE_KEEPALIVE_CHECK_MS);
+
+// Coming back to the tab is the moment to prove the session is still there,
+// rather than waiting out a throttled timer. A no-op send is harmless if the
+// socket is fine, and if it is not, the send throws and the close handler
+// reports it instead of leaving a dead screen.
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !isSocketOpen()) return;
+    try {
+        socket.send(encode({ op: "sync_with_server", params: {} }));
+        lastSendAt = performance.now();
+    } catch (e) {
+        // Same as above: the close handler is the owner of a dead socket.
+    }
+});
+
 /**
  * Dispatch a hook from the render/tick loop, swallowing a handler failure.
  *
@@ -154,7 +214,7 @@ function loop() {
         // every frame for as long as the page is up — flooding the log socket
         // and burying the real error. The send buffer is discarded instead;
         // it is meaningless without a live session.
-        if (socket && socket.readyState === WebSocket.OPEN) {
+        if (isSocketOpen()) {
             try {
                 socket.send(
                     encode({
@@ -162,6 +222,7 @@ function loop() {
                         params: gameState.get(["core:client_send_buffer"]),
                     }),
                 );
+                lastSendAt = now;
             } catch (e) {
                 // A send can still fail if the socket closes between the check
                 // and the call. Drop the frame rather than throwing every frame.

@@ -58,28 +58,34 @@ client asset server injects them into the page **before** the bootstrap scripts
 run, so they execute before any WebSocket connection is made. They are **not**
 namespaced and **not** streamed over the socket — they are served by the client
 asset server from the mods directory. This is how a mod owns a pre-connection
-screen. Two providers are checked, in order:
+screen. Three provider seams exist:
 
 | Global | Purpose |
 |---|---|
-| `window.connectMenuProvider` | The main menu (Singleplayer / Multiplayer). May resolve with connection details, or with nothing to continue to the connect screen. |
-| `window.connectScreenProvider` | The server-link screen. Resolves `{url, playerName, password}`. |
+| `window.connectMenuProvider` | The main menu (Singleplayer / LAN / Multiplayer). Resolves connection details to connect now, `{lan: true}` to hand off to the LAN screen, or nothing to continue to the connect screen. |
+| `window.connectLanProvider` | The LAN screen: the share link plus a name/password prompt, for a game on this page's own origin (so it has no server-link field). Resolves `{url, playerName, password, lan: true}`, or `null` to go back. |
+| `window.connectScreenProvider` | The server-link screen, for any server the player names. Resolves `{url, playerName, password}`, or `null` to go back. |
 
-The bootstrap shows the menu if one exists, then the connect screen, then opens
-the socket. A menu mod typically delegates its Multiplayer branch simply by
-resolving `null` and letting `connect_screen` take over.
+The bootstrap shows the menu if one exists, then routes to the screen the choice
+named, then opens the socket. A menu mod typically delegates its Multiplayer
+branch by resolving `null` and letting `connect_screen` take over.
+
+A screen that resolves `null` (the player backed out) returns control to the
+menu, so closing a screen is never a dead end.
 
 ### Returning to a screen
 
-A disconnect or rejection returns the player to the **menu**, not the connect
-screen, since the usual next move is to pick a different mode; the connect screen
-remembers the last server address, so nothing is lost. Preloads may register a
+A disconnect or rejection returns the player to the screen they came from: a
+LAN session lands back on the **LAN screen** with the name still filled in (so
+only a refused name has to be changed), and anything else returns to the
+**menu**, since the usual next move is to pick a different mode. The connect
+screen remembers the last server address, so nothing is lost either way. Preloads may register a
 hider via `window.registerScreenHider(name, fn)` (or queue one on
 `window.__screenHiderQueue` when the seam does not exist yet, which is the normal
 case because preloads run first) so the engine can hide a stale screen instead of
 leaving two stacked.
 
-`window.returnToScreen("menu" | "connect", notice)` brings a provider back after
+`window.returnToScreen("menu" | "lan" | "connect", notice)` brings a provider back after
 a session ends — used by the pause menu's "Return to Menu" and by the automatic
 recovery when the connection drops. Preload providers must therefore be
 **re-showable**: detach their listeners on submit and re-attach on re-entry
@@ -101,17 +107,21 @@ decides what that process is:
 | `client` | yes | **no** (closed with 1013) | **no** |
 
 The `/server` route is registered **once at import**, in every mode, and the
-handler decides authority per connection. It is not mounted on demand when a
-process is promoted, because Flask refuses to register routes once the
-application has handled its first request — and promotion happens *inside* a
-request (`PUT /local_host`). Adding the route then would raise
+handler decides authority per connection. It is deliberately not mounted on
+demand, because Flask refuses to register routes once the application has
+handled its first request — and any route added from inside a request (as the
+old `PUT /local_host` promotion did) would raise
 `AssertionError: The setup method 'route' can no longer be called`. If you add
 a route to the engine, register it at import for the same reason.
 
-- `launch_client.py` starts in `client` mode and shows the menu. Choosing
-  **Singleplayer** promotes the process to `host` (via `PUT /local_host`, guarded
-  by a launch token) and connects to `ws://<same host>/server`. Choosing
-  **Multiplayer** leaves it in `client` mode and connects to a remote server.
+- `launch_client.py` runs the **lobby**: one forked game instance per player,
+  and no game of its own. Opening the lobby URL allocates an instance and
+  redirects to it under `/lane/<token>/`, so the page is served by the very game
+  it joins. **Singleplayer** then just connects to `ws://<same origin>/server`.
+  There is no promotion and no launch token: `PUT /local_host` and
+  `/launch_token` were removed with that model, because promoting one shared
+  process would have put every player's page into a single world. Choosing
+  **Multiplayer** connects to whatever server the player names instead.
 - `launch_server.py` is **locked to `host`** — a dedicated machine with no menu.
 
 In `client` mode the local mods are still imported, but with no tick thread

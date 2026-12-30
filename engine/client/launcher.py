@@ -199,6 +199,33 @@ def static_file(filename):
     return _serve_file(filepath)
 
 
+# Engine-served URL prefixes that every instance shares. Listed as whole
+# segments so a mod whose folder happens to be called "client" is not swept up:
+# a mod asset must never be answered from the lobby's own copy, because two
+# instances can be running different mod sets.
+_ENGINE_ASSET_PREFIXES = ("/client/", "/favicon.ico")
+
+
+def serves_engine_asset(filename):
+    """Return True if `filename` is one of the engine's own, mod-independent files.
+
+    A page asks for the engine scripts at the origin root
+    (``/client/scripts/main.js``, ``/client/styles.css``), and the mod preloads
+    are injected next to them. The lobby answers those from its own install, so
+    what a page loads never depends on which lane the launcher decided to adopt
+    a request into -- and an adopted request does not have to be re-pointed at
+    an instance to find a file the lobby already has.
+
+    Mod files are deliberately excluded: they live in a mods directory that
+    belongs to whoever started *that* process.
+
+    :param filename: Request path without its leading slash
+    :return: bool
+    """
+    path = "/" + str(filename or "").lstrip("/")
+    return any(path.startswith(prefix) for prefix in _ENGINE_ASSET_PREFIXES)
+
+
 def _serve_file(filepath):
     """Send one file to the browser, byte-for-byte.
 

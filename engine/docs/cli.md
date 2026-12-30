@@ -195,6 +195,28 @@ names (`frozen-otter-a3f2`). A link to a game that has since ended answers
 `404 "That game has ended"` and tells the player to go back to the launcher URL
 for a fresh one.
 
+### What a lane's page asks for at the origin root
+
+A lane's page is served at `/lane/<token>/`, but the browser asks for whatever
+URL the page's own scripts build. Some of those start at the origin root, and
+the lobby is what sees them:
+
+| Request | Answered by |
+|---|---|
+| `/client/...` (engine scripts, styles, preloads) | the lobby, from its own install — identical for every page |
+| `/api/...`, `/lane/...` | the lobby: its API and every lane's page |
+| anything else (`/mod_status`, `/<modpack>/<mod>/texture.png`) | the game the request came from — the lane named in its `Referer` |
+| anything else with no `Referer` (a probe, curl) | the lobby itself |
+
+The third row is what makes a guest's page load **its own** game rather than the
+lobby's copy of everything: the mod report on screen, and every mod script and
+texture, come from the process the player actually connected to. A request
+without a `Referer` has no page behind it, so it is answered as the lobby's root.
+
+Because the page lives under a prefix, the URLs it builds from that prefix work
+as written: `/lane/<token>/client/...`, `/lane/<token>/mod_status`. The lobby
+strips the prefix before forwarding, exactly as Werkzeug would.
+
 ### What the console shows
 
 Because there is no page listing games, the launcher's console is the view of

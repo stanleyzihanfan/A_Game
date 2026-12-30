@@ -6,6 +6,12 @@ let WSConnectStartTime = -1;
 // so the socket's close handler does not report it as a lost connection.
 let leavingGame = false;
 
+// Which kind of session the current socket was opened for: "singleplayer",
+// "lan", or "remote". onSocketClose uses it to decide which screen to come back
+// to -- a LAN drop returns to the LAN screen (name still filled in so only the
+// refused field has to change), not to the mode chooser.
+let lastConnectKind = null;
+
 
 function initClient() {
     // -- Console overrides (timestamp + forward to server) --------------------
@@ -105,13 +111,52 @@ function onSocketOpen() {
 // After notifying mods, the player is put back on a screen rather than left
 // staring at a frozen world: the connect screen (for multiplayer) with a notice
 // explaining why, or the main menu. This is the "remote server died" path.
+
+// Close codes that mean "the SERVER refused this session on purpose", as
+// opposed to the connection simply ending or failing underneath us. Each pairs
+// with a reason string the server sends (see connect_guard and server/core.py).
+//
+// 1000 is deliberately NOT here: it is the normal closure, and the server uses
+// it both for a routine disconnect and for a liveness drop. Treating it as a
+// refusal would tell a player whose session merely ended that their join was
+// rejected -- a worse error than the one this map exists to fix.
+const REFUSAL_CODES = new Map([
+    // 1002 is what the connect guard uses for a name that is already in play.
+    [1002, "The server refused this connection."],
+    [1013, "The server is not hosting a game right now."],
+]);
+
+/**
+ * Turn a close code into a human sentence, as a fallback for when the server
+ * did not send a readable reason.
+ *
+ * Without this the player is shown a bare number ("code 1002"), which says
+ * nothing they can act on. That mattered most for the rejection this client
+ * actually produces: joining with a name that is already in play. The reason
+ * string is always preferred; the code is only the last resort.
+ *
+ * @param {number|null} code  WebSocket close code
+ * @returns {string}
+ */
+function describeCloseCode(code) {
+    if (code === null || code === undefined) return "The connection closed unexpectedly.";
+    const known = REFUSAL_CODES.get(code);
+    if (known) return known;
+    // 1006 is what a browser reports when a connection dies WITHOUT a close
+    // frame, so the server said nothing we could read.
+    if (code === 1006) return "The connection was lost before the server could answer.";
+    if (code >= 1000 && code < 1004) return "The connection closed normally.";
+    if (code >= 1011 && code < 2000) return "The server hit an internal error.";
+    return `The server closed the connection (code ${code}).`;
+}
+
 function onSocketClose(e) {
     const code = e && e.code !== undefined ? e.code : null;
-    const reason = e && e.reason ? e.reason : "";
+    const rawReason = e && e.reason ? String(e.reason).trim() : "";
     const wasClean = e ? !!e.wasClean : false;
-    console.log(`[core] Socket closed (code ${code !== null ? code : "unknown"}, reason: ${reason})`);
+    console.log(`[core] Socket closed (code ${code !== null ? code : "unknown"}, reason: ${rawReason})`);
     gameState.set(["core:initialized"], false, true);
-    gameState.set(["core:disconnect"], { code, reason, wasClean });
+    gameState.set(["core:disconnect"], { code, reason: rawReason, wasClean });
     // Notify mods that the client is disconnecting. wsRegistry.dispatch re-enters
     // each handler's namespace, and also re-enters uiRegistry so unqualified ui
     // names resolve inside them.
@@ -120,22 +165,34 @@ function onSocketClose(e) {
     // Deliberate teardown (return to menu) already navigated; nothing to report.
     if (leavingGame) { leavingGame = false; return; }
 
-    // Tell the player what happened, then go back to a screen they can act on.
-    const detail = reason ? `${reason} (code ${code})` : `code ${code !== null ? code : "unknown"}`;
-    const heading = wasClean ? "Disconnected from the server" : "Lost connection to the server";
-    // Return to the Single/Multiplayer chooser, not the connect screen. A drop
-    // or rejection is almost always followed by "pick a different mode" (the
-    // server may be gone, or the choice may have been wrong in the first place),
-    // and the menu reaches Multiplayer in one click. The connect screen still
-    // remembers the last server (localStorage "serverURL"), so returning through
-    // the menu does not lose the address.
+    // Tell the player what happened, in words.
     //
-    // If no menu provider is installed (a stripped-down client, or a game that
-    // only ships connect_screen), fall back to the connect screen so the player
-    // is never stranded.
-    const target = (typeof window.connectMenuProvider === "function")
-        ? "menu"
-        : ((typeof window.connectScreenProvider === "function") ? "connect" : "menu");
+    // The REASON is the actionable half: "Player already online" tells them to
+    // pick a different name, while "code 1002" tells them nothing. So the
+    // sentence leads and the code trails in parentheses rather than the other
+    // way round, and a code with no reason is translated instead of shown raw.
+    const refused = code !== null && REFUSAL_CODES.has(code);
+    const heading = refused
+        ? "Could not join the game"
+        : (wasClean ? "Disconnected from the server" : "Lost connection to the server");
+    const sentence = rawReason || describeCloseCode(code);
+    const detail = code !== null ? `${sentence} (code ${code})` : sentence;
+
+    // Where to go next depends on what was being joined. A LAN session that
+    // drops should land back on the LAN screen with the SAME name still typed
+    // in, so the only thing the player has to change is the name that was
+    // refused -- not the whole address, and not a trip through the menu.
+    const wasLan = lastConnectKind === "lan";
+    let target;
+    if (wasLan && typeof window.connectLanProvider === "function") {
+        target = "lan";
+    } else if (typeof window.connectMenuProvider === "function") {
+        target = "menu";
+    } else if (typeof window.connectScreenProvider === "function") {
+        target = "connect";
+    } else {
+        target = "menu";
+    }
     if (typeof window.returnToScreen === "function") {
         window.returnToScreen(target, `${heading}: ${detail}`);
     } else {

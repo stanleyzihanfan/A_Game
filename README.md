@@ -40,15 +40,25 @@ The only menu is the one inside the game:
 
 - **Singleplayer** — play here, alone in your own game.
 - **LAN** — the same game, plus a **join link** you can send to someone on your
-  network. It plays exactly like Singleplayer and shows the address to hand out
-  (with a copy button, and every candidate address if your machine has several).
+  network. It opens a small LAN screen showing the address to hand out (with a
+  copy button, and every candidate address if your machine has several) and
+  asking for **your player name and password** before you enter. There is no
+  server-link field: the page was served by the very game you are joining.
 - **Multiplayer** — paste a server link (`ws://host:port/server`, or a game link
   someone shared) on the connect screen. If the connection drops, you are
-  returned here with a notice explaining why.
+  returned to the screen you came from with a notice explaining why.
 
-So a friend on your network joins like this: you choose **LAN** and send them the
-link; they open their own launcher URL (which starts their own game), choose
-**Multiplayer**, and paste it. Both of you are then in the same world.
+So a friend on your network joins like this: you choose **LAN**, pick a name and
+password, and send them the link; they open their own launcher URL (which starts
+their own game), choose **Multiplayer**, and paste it — along with their OWN
+name and password. Both of you are then in the same world.
+
+**Use a different name from each other.** A name identifies a player's session,
+so two people playing under one name cannot both be in it: the second to arrive
+is refused, with a message telling them to choose another name. Names are
+remembered per browser, so a host who has used the connect screen before sees
+their old name pre-filled on the LAN screen — change it if your friend is typing
+the same one.
 
 The console running `launch_client.py` is the window into what is happening: it
 logs each game starting and each one ending, together with how many games are
@@ -183,8 +193,9 @@ it:
 | `PROTEAN_PING_INTERVAL` | `15` | Seconds between pings, for noticing a dead peer |
 | `PROTEAN_SOCKET_TIMEOUT` | `45` | Silence after which a connection is dropped |
 
-A name held by a genuinely live session is still rejected as "already online";
-only an abandoned session is taken over.
+A name held by a genuinely live session is still refused — the player is told
+that name is already in play and to choose another — while only an abandoned
+session is taken over.
 
 ### Public multiplayer (tunnel)
 
@@ -214,7 +225,7 @@ engine/           Vendored Protean-Engine (git subtree; reusable, sandbox-free)
   launch_server.py  Engine host entry point (locked to host, headless)
   launch_client.py  Engine launcher entry point (start a game per player)
 mods/             This game's mods, each a folder with manifest.json + code
-  connect_pack/     Modpack: the in-game menu, connect screen, connect guard
+  connect_pack/     Modpack: in-game menu, LAN screen, connect screen, connect guard
   pause_menu/       In-game Escape menu (singleplayer pause, return to menu)
 launch_server.py  Game root host launcher (sets PROTEAN_MODS_DIR=mods)
 launch_client.py  Game root launcher (sets PROTEAN_MODS_DIR=mods)

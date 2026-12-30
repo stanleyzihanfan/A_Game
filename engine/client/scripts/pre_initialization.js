@@ -136,7 +136,10 @@ let modStatusPromise = null;
  */
 function fetchModStatus() {
     if (!modStatusPromise) {
-        modStatusPromise = fetch("/mod_status", { cache: "no-store" })
+        // Through proteanURL, not a bare "/mod_status": this page's own game is
+        // under __PROTEAN_BASE (see the asset-URL note below), and a root path
+        // would ask whoever owns the origin root for its report instead.
+        modStatusPromise = fetch(proteanURL("mod_status"), { cache: "no-store" })
             .then(r => r.ok ? r.json() : { errors: [], warnings: [], loaded: [], mode: "unknown" })
             .catch(() => ({ errors: [], warnings: [], loaded: [], mode: "unknown" }));
     }
@@ -156,42 +159,71 @@ function surfaceModStatus(sticky = true) {
 }
 window.surfaceModStatus = surfaceModStatus;
 
-// -- Main menu / connection screen ----------------------------------------------
-// Two optional provider seams, both filled by a mod's client_preload script
+// -- Main menu / connection screens ---------------------------------------------
+// Three optional provider seams, all filled by a mod's client_preload script
 // (which runs before this file):
 //
-//   window.connectMenuProvider()   -> connection details, or a falsy value to
-//                                     continue to the connect screen
-//   window.connectScreenProvider() -> { url, playerName, password }
+//   window.connectMenuProvider()   -> { url, playerName, password } to connect
+//                                     now, { lan: true } to hand off to the LAN
+//                                     screen, or falsy to continue downward
+//   window.connectLanProvider()    -> { url, playerName, password } for a LAN
+//                                     game, or null to go back to the menu
+//   window.connectScreenProvider() -> { url, playerName, password } for any
+//                                     server the player names themselves
 //
-// A menu mod may install only the menu provider and delegate its Multiplayer
-// branch to window.connectScreenProvider (e.g. the connect_screen mod). The
-// bootstrap drives the sequence:
+// A menu mod may install only the menu provider and delegate to the others
+// (connect_lan owns the LAN screen, connect_screen owns the Multiplayer one).
+// The bootstrap drives the sequence:
 //
-//   menu (if present) -> [Singleplayer: promote this process to host]
-//                     -> [Multiplayer: connect screen]
+//   menu (if present) -> [Singleplayer: connect to the socket on this origin]
+//                     -> [LAN: LAN screen -> connect]
+//                     -> [Multiplayer: connect screen -> connect]
 //                     -> open the game socket
 //
-// returnToScreen() is the return path: a mod calls it to bring the menu or the
-// connect screen back after a disconnect, instead of making the player reload.
+// Either screen may resolve null, meaning the player backed out: the bootstrap
+// then re-shows the menu rather than opening a socket or stranding them.
+//
+// returnToScreen() is the return path: a mod calls it to bring one of these
+// screens back after a disconnect, instead of making the player reload.
 function menuProvider() {
     return typeof window.connectMenuProvider === "function" ? window.connectMenuProvider : null;
+}
+function lanProvider() {
+    return typeof window.connectLanProvider === "function" ? window.connectLanProvider : null;
 }
 function connectProvider() {
     return typeof window.connectScreenProvider === "function" ? window.connectScreenProvider : null;
 }
 
 /**
- * Resolve a connection, driving the menu and/or connect screen as needed.
+ * Resolve a connection, driving the menu and/or screens as needed.
+ *
+ * Loops rather than recursing: a screen that resolves null sends the player
+ * back to the menu, and from there they may pick again. Each pass is one
+ * deliberate choice, so this terminates whenever the player actually chooses.
+ *
  * @returns {Promise<{url: string, playerName: string, password: string}>}
  */
 async function resolveConnection() {
-    // 1. Menu, if a mod provides one. It may answer with a full connection
-    //    (singleplayer) or resolve falsy to continue to the connect screen.
     const showMenu = menuProvider();
+    // 1. Menu, if a mod provides one. It may answer with a full connection
+    //    (singleplayer), route to a specific screen ({ lan: true }), or resolve
+    //    falsy for the generic connect screen.
     if (showMenu) {
-        const choice = await showMenu();
-        if (choice && choice.url) return choice;
+        for (;;) {
+            const choice = await showMenu();
+            if (choice && choice.url) return choice;
+            // LAN: its own screen, because its server is this origin and only
+            // the name and password are in question.
+            if (choice && choice.lan) {
+                const showLan = lanProvider();
+                if (!showLan) break; // no LAN screen installed: fall back below
+                const lanInfo = await showLan();
+                if (lanInfo && lanInfo.url) return lanInfo;
+                continue; // backed out of the LAN screen: back to the menu
+            }
+            break; // Multiplayer (or no menu at all): generic connect screen
+        }
     }
     // 2. Connect screen.
     const showConnect = connectProvider();
@@ -200,7 +232,12 @@ async function resolveConnection() {
             "No connect screen provider found. A mod that declares 'client_preload_js' must install itself on window.connectScreenProvider."
         );
     }
-    return showConnect();
+    const info = await showConnect();
+    if (info && info.url) return info;
+    // The player backed out of the connect screen: offer the menu again if
+    // there is one, so closing a screen is never a dead end.
+    if (showMenu) return resolveConnection();
+    throw new Error("No server was chosen.");
 }
 
 // -- Sequential dynamic script loader ------------------------------------------
@@ -208,12 +245,21 @@ async function resolveConnection() {
 // next. Ensures the socket is initialized before all scripts that require it run.
 function loadScriptSequential(srcList) {
     return srcList.reduce((chain, src) => chain.then(() => new Promise((resolve, reject) => {
-        // Skip a script already present (e.g. after a return-to-menu).
-        if (document.querySelector(`script[data-core-src="${src}"]`)) { resolve(); return; }
+        // A script already present is normally skipped (e.g. after a
+        // return-to-menu). But a <script> tag can also exist WITHOUT having run:
+        // main.js is loaded right next to resolveConnection(), which waits for
+        // the player to pick a game, and in the meantime the CDN's async loader
+        // injects that same URL from its own copy of the list. That copy is a
+        // script tag that never executes (its inner script had already run), so
+        // "tag exists" would skip main.js forever -- no tick loop, no input, and
+        // a client that looks connected but is silent. Only a tag that has
+        // really run is trusted; otherwise the script is loaded directly.
+        const existing = document.querySelector(`script[data-core-src="${src}"]`);
+        if (existing && existing.dataset.loaded === "1") { resolve(); return; }
         const s = document.createElement("script");
         s.dataset.coreSrc = src;
         s.src = src;
-        s.onload = resolve;
+        s.onload = () => { s.dataset.loaded = "1"; resolve(); };
         s.onerror = () => reject(new Error(`Failed to load script: ${src}`));
         document.head.appendChild(s);
     })), Promise.resolve());
@@ -358,14 +404,25 @@ async function bootstrap() {
 
     playerName = connectInfo.playerName;
     playerPassword = connectInfo.password;
-    openGameSocket(connectInfo.url);
+    // Where this session came from: a LAN screen reports { lan: true }, a
+    // singleplayer join reports { local: true }, and the connect screen is the
+    // remote fallback. Used only to choose the return screen on a drop.
+    openGameSocket(connectInfo.url,
+                   connectInfo.lan ? "lan"
+                       : (connectInfo.local ? "singleplayer" : "remote"));
 }
 
 /**
  * Open the game socket and wire its handlers.
+ *
  * @param {string} url  Already-normalized WebSocket URL
+ * @param {"singleplayer"|"lan"|"remote"} [kind]  What kind of session this is.
+ *     Remembered so a drop can return to the screen the player came from (see
+ *     onSocketClose): a refused LAN join comes back to the LAN screen, not to
+ *     the mode chooser. Defaults to whatever the current session already is.
  */
-function openGameSocket(url) {
+function openGameSocket(url, kind) {
+    if (kind) lastConnectKind = kind;
     if (socket) {
         // Detach the old socket so its close handler cannot fire a spurious
         // "connection lost" notice for a session we are deliberately leaving.
@@ -417,12 +474,18 @@ window.dismissScreens = dismissScreens;
 /**
  * Return to a screen after a disconnect or from an in-game menu.
  *
- * @param {"menu"|"connect"} name  Which provider to show
+ * @param {"menu"|"lan"|"connect"} name  Which provider to show. A plain
+ *     disconnect goes to the menu; a mod that knows which KIND of session
+ *     dropped can name "lan" or "connect" to reopen that exact screen, with
+ *     the name already typed still in it.
  * @param {string} [notice]        Optional message to surface first (e.g. why)
  */
 function returnToScreen(name, notice) {
     if (notice) showClientNotice(notice, "warn", 12000);
-    const provider = name === "menu" ? menuProvider() : connectProvider();
+    let provider;
+    if (name === "menu") provider = menuProvider();
+    else if (name === "lan") provider = lanProvider() || connectProvider();
+    else provider = connectProvider();
     if (!provider) {
         // No such provider: the only safe fallback is a fresh page. That also
         // resets the socket, the mod registry, and every mod's state.
@@ -437,13 +500,21 @@ function returnToScreen(name, notice) {
     // Multiplayer, so returning to the menu after a failure would otherwise
     // leave a stale connect screen dangling behind it.
     if (typeof window.dismissScreens === "function") window.dismissScreens(name);
-    Promise.resolve(provider()).then(info => {
+    Promise.resolve(provider(notice)).then(info => {
         // A screen may resolve with connection details (reconnect) or with a
         // falsy value (it handled navigation itself, e.g. by reloading).
         if (info && info.url) {
             playerName = info.playerName;
             playerPassword = info.password;
-            openGameSocket(info.url);
+            openGameSocket(info.url,
+                           info.lan ? "lan"
+                               : (info.local ? "singleplayer" : "remote"));
+            return;
+        }
+        // The player backed out of the screen. Offer the menu again rather than
+        // leaving them on a hidden screen with no socket.
+        if (name !== "menu") {
+            window.returnToScreen("menu");
         }
     }).catch(err => {
         // The player backed out, or the screen failed; stay where we are.

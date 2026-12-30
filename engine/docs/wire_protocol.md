@@ -27,11 +27,37 @@ everything below is same-origin. A single process exposes:
 | `/server` | WebSocket | The game protocol (this document). **Host mode only** |
 | `/clientlog` | WebSocket | Browser console relay to the launching terminal |
 | `/mod_status` | HTTP | JSON mod load report (`errors`, `warnings`, `loaded`, `mode`) so the browser can display startup failures |
-| `/launch_token`, `/local_host` | HTTP | Singleplayer promotion, installed only by the interactive menu launcher |
+
+There is no `/launch_token` or `/local_host`: Singleplayer used to promote the
+shared launcher process into a host, which would have put every player's page
+into one world. Each player now gets their own forked instance instead, so
+Singleplayer is simply a connection to that instance's own `/server`.
 
 Because `/server` lives on the same origin as the page, the client derives the
 game URL from `location.host` — there is no second port to discover and no
 cross-origin WebSocket.
+
+### The same endpoints behind the player launcher
+
+`launch_client.py` does not hand a player a game process of their own. It starts
+one **per player** and serves it through a lobby under a lane prefix, so every
+path above is reachable as `/lane/<token>/<path>` on the lobby's single port:
+
+| Behind the lobby | Reaches |
+|---|---|
+| `ws://<host>:<port>/lane/<token>/server` | that player's game socket |
+| `http://<host>:<port>/lane/<token>/` | that player's page |
+| `http://<host>:<port>/lane/<token>/<file>` | that player's game (`/mod_status`, `/<modpack>/<mod>/x.js`, …) |
+| `http://<host>:<port>/client/...` | the **lobby's** copy of the engine scripts |
+| `http://<host>:<port>/api/...` | the lobby (health, lane status, join links) |
+
+Two consequences worth knowing when writing client code:
+
+- A path built from `__PROTEAN_BASE` (`/lane/<token>/client/...`) works, because
+  the lobby strips the prefix before forwarding.
+- A **root-absolute** path (`/mod_status`) reaches the game of the page that
+  asked, provided the request carries its `Referer`. Without one, the lobby
+  answers. See [CLI](cli.md#what-a-lanes-page-asks-for-at-the-origin-root).
 
 ### Mod assets travel over HTTP, not over this socket
 
@@ -79,21 +105,32 @@ this needs nothing from a client mod.
 This exists because a connection can die without a close frame — laptop
 suspended, cable pulled, process killed. Without pings the server sits blocked
 in `receive()` indefinitely, holding the player's name, and their next retry is
-rejected as "already online".
+refused because that name is still in play.
 
 As a second line of defence the tick loop reaps connections that look abandoned:
-a `ready` connection silent for `PROTEAN_SOCKET_TIMEOUT` seconds (default 45),
-or one still in the handshake far past the timeout. Reaping marks the player
-offline. If a connection arrives for a name held by an abandoned record, it
-**takes over** that name instead of being refused; a name held by a genuinely
-live session is still rejected.
+a connection in steady state (`ready`) that has been silent for
+`PROTEAN_SOCKET_TIMEOUT` seconds (default 45), or one whose socket has gone.
+Reaping marks the player offline. If a connection arrives for a name held by an
+abandoned record, it **takes over** that name instead of being refused; a name
+held by a genuinely live session is still rejected.
 
-Both values are read from the environment at import:
+A connection still in its **handshake** is measured differently, and on purpose.
+Between `init` (step 2) and `client_init_done` (step 7) the client is loading mod
+scripts, building its scene and fetching assets, and sends nothing at all — so
+silence there means "still loading", not "gone". It is reaped only when its
+socket has gone, or when nothing has arrived for `PROTEAN_HANDSHAKE_TIMEOUT`
+(default 120). Applying the steady-state timeout to the handshake is what made a
+slow join look like a dropped connection: the server logged
+`Dropping timed out connection for <player>` and the browser reported code
+`1006`.
+
+All three values are read from the environment at import:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PROTEAN_PING_INTERVAL` | `15` | Seconds between pings (dead peer detected after roughly one interval) |
 | `PROTEAN_SOCKET_TIMEOUT` | `45` | Silence after which a `ready` connection is reaped |
+| `PROTEAN_HANDSHAKE_TIMEOUT` | `120` | Silence after which a connection still loading is given up on |
 
 ## Messages
 

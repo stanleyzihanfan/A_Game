@@ -74,9 +74,39 @@ wSocket = Sock(app)
 # after roughly one interval (the thread closes on the first missed pong), so
 # keep it well below a player's patience for reconnecting.
 PING_INTERVAL = float(os.environ.get("PROTEAN_PING_INTERVAL") or 15)
-# A client that never answers is dropped after this long, independent of pings.
-# This bounds how long a silent-but-not-yet-failed socket can hold a name.
-SOCKET_LIVENESS_TIMEOUT = float(os.environ.get("PROTEAN_SOCKET_TIMEOUT") or 45)
+# How long a connection may go COMPLETELY quiet (no input, no keepalive, pong
+# included) before it is dropped. This bounds how long a silent-but-not-yet
+# failed socket can hold a name.
+#
+# It is measured only during a *watch*: a continuous stretch in which the
+# connection has sent nothing at all. Input from a playing client starts and
+# restarts a watch (see _is_connection_stale), because a client that is sending
+# game data cannot be gone, however long it has been since the browser last
+# let it send a keepalive.
+#
+# Why this is minutes and not seconds: a background tab has no animation
+# frames, so this client stops producing input the moment the window loses
+# focus (see the note on the keepalive in _is_connection_stale). A background
+# tab's timers are also throttled to about one wake-up per second. The only
+# traffic left is the keepalive and the ping/pong, and both need a whole wake-up
+# to answer, so they can take >1s each. 45s was the old value and it dropped
+# live players whose window merely lost focus; ~10s of silence is already the
+# practical worst case for an idle but visible tab, and a truly dead socket is
+# caught sooner and more truthfully by the ping/pong reader thread.
+SOCKET_LIVENESS_TIMEOUT = float(os.environ.get("PROTEAN_SOCKET_TIMEOUT") or 300)
+# A connection may spend this long in the handshake itself, receiving nothing,
+# before it is treated as stuck. It is its own budget, never a reuse of
+# SOCKET_LIVENESS_TIMEOUT, because handshake silence is *expected*: the client
+# says nothing between `init` and `client_init_done` while it downloads and
+# evaluates every mod script, builds its scene and fetches textures. Judging a
+# loading client by the steady-state rule cut slow loads off mid-way -- the
+# server logged "Dropping timed out connection" while the page was still
+# loading, and the browser reported the resulting drop as code 1006.
+#
+# It is at least as generous as the steady-state budget: a client part-way
+# through a cold load is further from ready than one that is merely idle.
+HANDSHAKE_TIMEOUT = float(os.environ.get("PROTEAN_HANDSHAKE_TIMEOUT")
+                          or max(300, SOCKET_LIVENESS_TIMEOUT))
 
 app.config["SOCK_SERVER_OPTIONS"] = {"ping_interval": PING_INTERVAL}
 
@@ -226,7 +256,7 @@ def _send_mod_scripts(ws):
     # Signal that all mod scripts have been sent
     ws.send(encode({"op": "mods_ready", "params": []}))
 
-def _drop_connection(playerName, reason="stale"):
+def _drop_connection(playerName, reason="stale", close_code=1001):
     """Forcibly discard a connection record and mark the player offline.
 
     Used by the takeover path and by the reaper. Closing is best-effort: the
@@ -245,13 +275,16 @@ def _drop_connection(playerName, reason="stale"):
 
     :param playerName: Player whose connection is being dropped
     :param reason: Short label for the log line
+    :param close_code: WebSocket close code the client will see. 1001 (going
+        away) for a takeover; 1000 for a liveness drop, which is a deliberate,
+        recoverable disconnect the client should retry rather than give up on.
     """
     entry = active_connections.pop(playerName, None)
     if entry is None:
         return
     warn("Dropping {} connection for {}", reason, playerName)
     try:
-        entry["socket"].close(1001, f"Superseded ({reason})")
+        entry["socket"].close(close_code, f"Superseded ({reason})")
     except Exception:
         pass
     # Mark offline: the open socket (if any) is gone, so a retry must be
@@ -265,12 +298,44 @@ def _is_connection_stale(entry):
 
     A connection is considered stale when:
       - its socket is already closed/disconnected, or
-      - it has not reported activity for longer than SOCKET_LIVENESS_TIMEOUT.
+      - it is in steady state (handshake complete) and has been silent -- no
+        game input and no keepalive, a pong included -- for longer than
+        SOCKET_LIVENESS_TIMEOUT, measured from the start of that silence.
 
     The second condition is what makes takeover possible even before the ping
     machinery has noticed: `last_seen` is updated whenever the client sends
-    anything, and a live client sends its input every tick (20/s), so silence
-    for tens of seconds means nobody is there.
+    anything.
+
+    What a quiet connection is allowed to look like
+    -----------------------------------------------
+    Silence is NOT proof of death, and treating it as such is what dropped
+    players whose two windows had merely lost focus. This client produces its
+    input from animation frames, and a hidden browser tab stops running them
+    entirely, so a backgrounded player goes from 20 messages a second to none.
+    It is still there: the browser answers ping/pong from its network stack,
+    and this client sends a keepalive of its own (see IDLE_KEEPALIVE_MS in
+    engine/client/scripts/main.js). Both need a timer wake-up
+    though, and a background tab's timers are throttled to roughly once a
+    second, so a few seconds of perfect silence is the normal resting state of
+    a player who tabbed away, not the signature of a dead socket.
+
+    Two things therefore changed:
+      * the budget is minutes rather than seconds (SOCKET_LIVENESS_TIMEOUT);
+      * the budget is applied to a continuous silent stretch. Any input STARTS
+        A NEW WATCH, so a player who was active a moment ago is never dropped
+        on a single slow keepalive -- only one that has been silent all along.
+
+    A genuinely dead peer is caught sooner and more precisely by the ping/pong
+    reader thread (one missed pong closes the socket, and ws.receive() then
+    raises, running the handler's cleanup).
+
+    During the handshake that reasoning does not hold either way. The client is
+    loading mod scripts and its renderer and sends nothing at all until the load
+    finishes (see the `client_init_done` step in server()), so a slow load --
+    a cold browser, a large mod set, a busy machine -- is indistinguishable
+    from a dead peer by silence alone. A handshake-phase connection therefore
+    counts as stale only when its socket has actually gone; how long a
+    handshake may take is bounded separately, in _reap_stale_connections().
 
     :param entry: A value from active_connections
     :return: bool
@@ -278,31 +343,98 @@ def _is_connection_stale(entry):
     sock = entry.get("socket")
     if sock is None or not getattr(sock, "connected", True):
         return True
-    last_seen = entry.get("last_seen") or 0
-    return (time.time() - last_seen) > SOCKET_LIVENESS_TIMEOUT
+    if entry.get("status") != "ready":
+        return False
+    return _silent_for(entry) > SOCKET_LIVENESS_TIMEOUT
+
+
+def _close_quietly(ws, code, reason):
+    """Close a WebSocket with a code and reason, ignoring an already-dead peer.
+
+    Every path that ends a session goes through here instead of calling
+    ws.close() inline, so a connection receives exactly ONE close frame and the
+    client's onclose always has the code and reason worth reporting.
+
+    :param ws: The connection's WebSocket
+    :param code: WebSocket close code
+    :param reason: Message for the client's `event.reason`
+    """
+    try:
+        ws.close(code, reason)
+    except Exception:
+        pass
+
+
+def _note_activity(entry):
+    """Record a message from the client, restarting the silent-stretch watch.
+
+    :param entry: A connection record from active_connections
+    """
+    if entry is not None:
+        entry["last_seen"] = time.time()
+        entry["quiet_since"] = None
+
+
+def _silent_for(entry):
+    """Return how many seconds this connection has been continuously silent.
+
+    A watch starts at the first moment nothing has arrived for a while: the
+    later of the start of the current silence and of `last_seen`. With input
+    still arriving every tick that is zero, which is what makes a blink of
+    quiet harmless, while a connection that has been silent since long before
+    its last message keeps the full stretch and is dropped.
+
+    :param entry: A connection record from active_connections
+    :return: Seconds, as a float
+    """
+    now = time.time()
+    quiet_since = entry.get("quiet_since")
+    if quiet_since is None:
+        quiet_since = max(entry.get("last_seen") or 0, entry.get("created_at") or 0)
+    return max(0.0, now - quiet_since)
 
 
 def _reap_stale_connections():
     """Drop every abandoned connection. Called from the tick loop.
 
-    Connections still in the handshake ("pre-connect"/"streaming") are left
-    alone: they legitimately may not have sent anything yet, and the ping
-    interval bounds them anyway.
+    A dead connection is dropped as soon as its socket is gone, and a steady
+    one as soon as it has been silent (no input, no keepalive) for
+    SOCKET_LIVENESS_TIMEOUT.
+
+    Connections still in the handshake are dropped only by the second rule
+    below: nothing at all has arrived for HANDSHAKE_TIMEOUT. Silence in the
+    handshake is normal (the client is loading), so the ordinary timeout would
+    cut a slow load off mid-way -- and the ping machinery cannot catch that
+    case either, because a client busy loading is still answering pings.
     """
     now = time.time()
     with active_connections_lock:
+        # One message is enough to end a silent stretch, so the stretch is
+        # closed here -- before the budget is applied -- and reopened only for
+        # a connection that is quiet as of this tick.
+        for entry in active_connections.values():
+            if entry.get("status") != "ready":
+                continue
+            if (entry.get("last_seen") or 0) > (entry.get("quiet_since") or 0):
+                entry["quiet_since"] = None
+            if entry.get("quiet_since") is None:
+                entry["quiet_since"] = now
         stale = [
             name for name, entry in active_connections.items()
-            if entry.get("status") == "ready" and _is_connection_stale(entry)
+            if _is_connection_stale(entry)
         ]
         for name in stale:
-            _drop_connection(name, reason="timed out")
-        # Handshake-phase connections that never finished are also dropped,
-        # but only well past the timeout so a slow mod stream isn't cut off.
+            # 1000, not 1001: this is a recoverable disconnect the client is
+            # expected to retry (see client_ws_registry.js), not the server
+            # going away.
+            _drop_connection(name, reason="timed out", close_code=1000)
+        # A handshake that never finishes holds the player's name just as
+        # surely as a dead one, so it is still bounded -- generously.
         for name, entry in list(active_connections.items()):
             if entry.get("status") != "ready":
                 started = entry.get("created_at") or now
-                if (now - started) > (SOCKET_LIVENESS_TIMEOUT * 2):
+                last_seen = entry.get("last_seen") or started
+                if (now - last_seen) > HANDSHAKE_TIMEOUT:
                     _drop_connection(name, reason="handshake never finished")
 
 
@@ -328,21 +460,33 @@ def server(ws):
     # playerName is referenced by the cleanup in `finally`; initialize up front
     # so a connection that aborts during the handshake doesn't raise a NameError.
     playerName = None
+    registered = False     # True once this socket owns its entry in active_connections
+    _rejection = None      # set when the connect-guard refused: (code, reason)
     try:
         # -- Handshake step 1: request client init --------------------------
         ws.send(encode({"op": "init"}))
-        # Wait for client to respond with player data
+        # Wait for client to respond with player data.
+        #
+        # A client still sending its previous session's traffic answers the
+        # wrong step: one of our `init` requests is outstanding, so the loop
+        # keeps reading until the client's OWN `init` (the answer to this
+        # request) arrives. Before it did that, a stale `sync_with_server`
+        # arriving first ended the connection, which made a reconnecting player
+        # look like a protocol error for no reason of theirs.
         data = ws.receive()
         if data is None:
             return
         data = decode(data)
-        if data["op"] != "init":
+        while isinstance(data, dict) and data.get("op") != "init":
+            data = ws.receive()
+            if data is None:
+                return
+            data = decode(data)
+        if not isinstance(data, dict) or data.get("op") != "init":
             warn("A client attempted to connect but failed to send player data. Connection terminated.")
-            ws.close(1002, "Server did not receive initial player data")
             return
         if "playerName" not in data or "psw" not in data:
             warn("A client attempted to connect but sent invalid player data. Connection terminated.")
-            ws.close(1003, "Server received invalid player data")
             return
 
         # -- Handshake step 2: register connection, run connect-guard --------
@@ -367,7 +511,16 @@ def server(ws):
                 "status": "pre-connect",
                 "created_at": time.time(),
                 "last_seen": time.time(),
+                # Start of the current stretch with nothing from the client.
+                # Opening on creation, rather than on the first message, is
+                # what bounds a connection that finishes its handshake and then
+                # says nothing at all.
+                "quiet_since": time.time(),
             }
+            # From here on the entry belongs to this socket, so the cleanup in
+            # `finally` is responsible for removing it and closing the socket
+            # exactly once -- including for a connection this method rejects.
+            registered = True
         print(f"Client {playerName} connected.")
         # Connection-acceptance logic lives in the connect_guard mod. Core owns
         # the socket lifecycle: it sets up a request context, dispatches
@@ -388,7 +541,15 @@ def server(ws):
         if connect_decision["approved"] is False:
             warn("Player {} connection rejected: {}", playerName,
                  connect_decision.get("reason", "Unknown reason"))
-            ws.close(connect_decision.get("code") or 1002, connect_decision.get("reason") or "Connection rejected")
+            # No close here: the `finally` below closes this socket once, with
+            # these exact details, and removes the entry. Doing both was two
+            # close frames on one connection, which is a protocol error at the
+            # client -- it saw a bare 1006 instead of the reason for the
+            # rejection.
+            _rejection = {
+                "code": connect_decision.get("code") or 1002,
+                "reason": connect_decision.get("reason") or "Connection rejected",
+            }
             return
         # -- Handshake step 3: stream mod client scripts ----------------------
         with active_connections_lock:
@@ -450,25 +611,34 @@ def server(ws):
             if data is None:
                 break
             data = decode(data)
-            # Liveness: a live client sends input every tick, so this timestamp
-            # is what lets _is_connection_stale() recognise an abandoned socket.
+            # Liveness: anything from the client -- game input or the idle
+            # keepalive -- ends its silent stretch, so this is what lets
+            # _is_connection_stale() tell a tabbed-away player from a dead one.
             with active_connections_lock:
-                entry = active_connections.get(playerName)
-                if entry is not None:
-                    entry["last_seen"] = time.time()
+                _note_activity(active_connections.get(playerName))
             with game_state._lock:
                 game_state.get(["core:client_receive_buffer"], False, False).append({"playerName": playerName, "data": data["params"]})
     finally:
         # -- Disconnect cleanup --------------------------------------------------
         # Notify mods first (they may need their own cleanup), then remove the
         # socket from active_connections and mark the player offline.
-        with game_state._lock:
-            game_state.set(["core:players", "disconnectPlayerName"], playerName)
-            registry.dispatch("core:on_player_disconnect", game_state)
-            game_state.set(["core:players", "disconnectPlayerName"], "")
+        #
+        # This is the ONE place a connection this handler owned is closed and
+        # released. flask_sock closes the socket after every handler anyway,
+        # so closing here only ever sets the code and reason the client reads
+        # in its onclose. Closing on an earlier path as well sent a second close
+        # frame on the same connection, which is a protocol error: a client
+        # (and the lobby's tunnel, following it) then reports a bare 1006 and
+        # loses the reason entirely.
+        if playerName is not None:
+            with game_state._lock:
+                game_state.set(["core:players", "disconnectPlayerName"], playerName)
+                registry.dispatch("core:on_player_disconnect", game_state)
+                game_state.set(["core:players", "disconnectPlayerName"], "")
         # If playerName is None the socket closed before it was added to
         # active_connections, so there is nothing to remove or mark offline.
-        if playerName is not None:
+        still_ours = False
+        if registered:
             with active_connections_lock:
                 # Only remove the record if it is still OURS. If this connection
                 # was already superseded by a takeover, the name now belongs to
@@ -482,6 +652,13 @@ def server(ws):
                 with game_state._lock:
                     game_state.set(["core:players", playerName, "online"], False, True)
             print(f"Client {playerName} disconnected.")
+            if _rejection is not None:
+                _close_quietly(ws, _rejection["code"], _rejection["reason"])
+            elif still_ours:
+                # A normal end of session. 1000 tells the client this was a
+                # deliberate disconnect, which is what decides whether it shows
+                # the reason or prompts to reconnect.
+                _close_quietly(ws, 1000, "Disconnected")
 
 # The game socket route is registered exactly once, here, at import time.
 # It is mounted regardless of mode -- `server()` itself refuses connections
